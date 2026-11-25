@@ -1,7 +1,8 @@
-"""codebrain repo-add | index | serve.
+"""codebrain repo-add | index | report | serve.
 
   codebrain repo-add --project default --repo monolith --role monolith --path /data/repos/default/mirror.git
   codebrain index --project default --repo monolith --ref main
+  codebrain report --project default --repo monolith --ref main     # numbers only: safe to send out
   codebrain serve --port 8080
 """
 
@@ -23,6 +24,13 @@ def main(argv: list[str] | None = None) -> None:
     idx.add_argument("--project", required=True)
     idx.add_argument("--repo", required=True)
     idx.add_argument("--ref", default="HEAD")
+    rep = sub.add_parser("report", help="index, then print how well the graph covers the repository (numbers only)")
+    rep.add_argument("--project", required=True)
+    rep.add_argument("--repo", required=True)
+    rep.add_argument("--ref", default="HEAD")
+    rep.add_argument("--json", action="store_true", help="print JSON instead of text")
+    rep.add_argument("--names", action="store_true",
+                     help="also list the most-missed names (classes, methods, URLs): keep this output inside")
     serve = sub.add_parser("serve", help="answer contracts/codebrain/v1 over HTTP")
     serve.add_argument("--host", default="0.0.0.0")
     serve.add_argument("--port", type=int, default=8080)
@@ -35,6 +43,10 @@ def main(argv: list[str] | None = None) -> None:
         print(f"Registered {args.repo} ({args.role}) in {args.project}")
     elif args.command == "index":
         print(json.dumps(indexer.index(args.project, args.repo, args.ref), indent=2))
+    elif args.command == "report":
+        from codebrain import report
+        result = report.build(args.project, args.repo, args.ref, names=args.names)
+        print(json.dumps(result, indent=2) if args.json else report.text(result))
     else:
         import uvicorn
         uvicorn.run("codebrain.api:app", host=args.host, port=args.port)

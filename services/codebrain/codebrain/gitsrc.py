@@ -49,3 +49,12 @@ def read_blobs(repo: Path, blobs: list[str]) -> dict[str, bytes]:
         contents[blob] = out[at:at + size]
         at += size + 1  # the content is followed by a newline
     return contents
+
+
+def grep_files(repo: Path, sha: str, pattern: str, globs: tuple[str, ...]) -> int:
+    """How many files at the commit match an extended regular expression (git grep: no checkout needed)."""
+    done = subprocess.run(["git", "-C", str(repo), "grep", "-l", "-I", "-E", pattern, sha, "--", *globs],
+                          capture_output=True)
+    if done.returncode not in (0, 1):  # 1: nothing matched
+        raise GitError(f"git grep failed: {done.stderr.decode(errors='replace').strip()}")
+    return len([line for line in done.stdout.splitlines() if line])

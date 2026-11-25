@@ -24,6 +24,20 @@ Then point the Studio at it: project settings `codebrain_provider=http`, `codebr
 `STUDIO_CODEBRAIN_TOKEN` in the backend's environment when a token is set. CI calls `POST /v1/sync` with the merge
 commit after each merge; only the files that changed are parsed again.
 
+## Coverage report (to run where the code can't leave)
+
+```bash
+.venv/bin/python -m codebrain repo-add --project bank --repo iprompt --role monolith --path /path/to/clone
+.venv/bin/python -m codebrain report --project bank --repo iprompt --ref main          # numbers only
+.venv/bin/python -m codebrain report --project bank --repo iprompt --ref main --names  # + names: keep inside
+```
+
+It indexes the commit and prints what share of calls, iBatis statement ids, endpoints, page links, returned views
+and SQL the graph resolved, how the pages are reached, the Spring XML wirings, and which kinds of code it doesn't read
+yet are present (Tiles, Web Flow, `web.xml` mappings, `StringBuilder` SQL, Lombok, JavaScript URLs, stored
+procedures, JPA). The default output holds counts and file extensions only, no class, method, table, page, URL or
+path, so it can be sent out (`tests/test_report.py` checks this). `--names` adds the most-missed names.
+
 ## What it reads
 
 | Files | What becomes graph |

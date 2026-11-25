@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 
 # Raised whenever a parser changes what it extracts: files parsed by an older version are parsed again on the next
 # index or sync, so improvements reach the graph without a rebuild.
-PARSER_VERSION = "8"
+PARSER_VERSION = "9"
 
 
 @dataclass

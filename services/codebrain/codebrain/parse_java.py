@@ -33,6 +33,35 @@ def _type_name(node: Node | None) -> str:
     return text.replace("[]", "").replace("...", "").strip()
 
 
+COLLECTIONS = {"List", "ArrayList", "LinkedList", "Set", "HashSet", "TreeSet", "LinkedHashSet", "Collection",
+               "Iterable", "Iterator", "ListIterator", "Optional", "Queue", "Deque", "Vector", "Stack",
+               "Enumeration", "Map", "HashMap", "TreeMap", "LinkedHashMap", "Hashtable", "SortedSet"}
+# methods that hand out an element of the collection they are called on
+ELEMENT_GETTERS = {"get", "next", "getFirst", "getLast", "peek", "poll", "pop", "remove", "elementAt",
+                   "firstElement", "lastElement", "nextElement", "orElse", "orElseThrow", "orElseGet", "first",
+                   "last", "previous"}
+
+
+def _element(node: Node | None) -> str | None:
+    """The element type of a collection type: List<CartItem> -> CartItem, Map<String, Order> -> Order."""
+    text = _text(node)
+    m = re.fullmatch(r"\s*([\w.]+)\s*<(.*)>\s*", text)
+    if not m or m.group(1).rsplit(".", 1)[-1] not in COLLECTIONS:
+        return None
+    args, depth, cur = [], 0, ""
+    for ch in m.group(2):  # split the type arguments at top-level commas
+        depth += ch == "<"
+        depth -= ch == ">"
+        if ch == "," and depth == 0:
+            args.append(cur)
+            cur = ""
+        else:
+            cur += ch
+    args.append(cur)
+    last = re.sub(r"<.*>", "", args[-1]).replace("? extends", "").strip()
+    return last or None
+
+
 def _annotations(modifiers: Node | None) -> list[Node]:
     if modifiers is None:
         return []
@@ -130,6 +159,7 @@ class _JavaFile:
         self.generated = any(marker in content for marker in GENERATED)  # code a generator wrote (MyBatis, Abator)
         self.web: set[str] = set()  # controller / action classes
         self.constants: dict[str, str] = {}  # string fields with a constant value: view names, SQL, statement ids
+        self.elements: dict[str, str] = {}  # collection variables and fields -> their element type
         self.out = ParsedFile()
         self.package = ""
         self.imports: list[str] = []
@@ -171,8 +201,11 @@ class _JavaFile:
                 fmods = next((c for c in member.children if c.type == "modifiers"), None)
                 inject = any(_text(a.child_by_field_name("name")).split(".")[-1] in INJECT
                              for a in _annotations(fmods))
+                element = _element(member.child_by_field_name("type"))
                 for declarator in member.children_by_field_name("declarator"):
                     fields[_text(declarator.child_by_field_name("name"))] = ftype
+                    if element:
+                        self.elements[_text(declarator.child_by_field_name("name"))] = element
                     value = _literal(declarator.child_by_field_name("value"), self.constants)
                     if ftype == "String" and value is not None:
                         self.constants[_text(declarator.child_by_field_name("name"))] = value
@@ -227,6 +260,8 @@ class _JavaFile:
                 ptype = p.child_by_field_name("type") or next((c for c in p.named_children if c.type.endswith(
                     "type") or c.type == "type_identifier"), None)
                 locals_[_text(pname)] = _type_name(ptype)
+                if _element(ptype):
+                    self.elements[_text(pname)] = _element(ptype)
                 param_types.append(_type_name(ptype).rsplit(".", 1)[-1])
         short = cls.rsplit(".", 1)[-1]
         node = self.out.add(ParsedNode("method", f"{cls}#{name}/{arity}", f"{short}.{name}",
@@ -268,8 +303,25 @@ class _JavaFile:
             n, parent = stack.pop()
             if n.type == "local_variable_declaration":
                 vtype = _type_name(n.child_by_field_name("type"))
+                element = _element(n.child_by_field_name("type"))
                 for declarator in n.children_by_field_name("declarator"):
                     locals_[_text(declarator.child_by_field_name("name"))] = vtype
+                    if element:
+                        self.elements[_text(declarator.child_by_field_name("name"))] = element
+            elif n.type == "enhanced_for_statement":  # for (CartItem item : items)
+                vtype = _type_name(n.child_by_field_name("type"))
+                if vtype in ("var", ""):  # for (var item : items): the collection's element type
+                    vtype = self.elements.get(_text(n.child_by_field_name("value")), "")
+                if vtype:
+                    locals_[_text(n.child_by_field_name("name"))] = vtype
+            elif n.type == "catch_formal_parameter":
+                types = [c for c in n.named_children if c.type == "catch_type"]
+                name = n.child_by_field_name("name")
+                if types and name is not None:
+                    locals_[_text(name)] = _type_name(types[0].named_children[0] if types[0].named_children
+                                                      else types[0])
+            elif n.type == "formal_parameter" and parent == "formal_parameters":  # (CartItem c) -> ...
+                locals_[_text(n.child_by_field_name("name"))] = _type_name(n.child_by_field_name("type"))
             elif n.type == "method_invocation":
                 self._call(n, src, locals_, fields)
             elif n.type == "object_creation_expression":
@@ -348,6 +400,10 @@ class _JavaFile:
             return {"recv": "type", "recv_type": _text(obj)}
         if obj.type in ("object_creation_expression", "cast_expression"):  # new X().foo(), ((X) y).foo()
             return {"recv": "type", "recv_type": _type_name(obj.child_by_field_name("type"))}
+        if obj.type == "method_invocation" and _text(obj.child_by_field_name("name")) in ELEMENT_GETTERS:
+            inner = obj.child_by_field_name("object")  # items.get(0).getItem(): an element of the collection
+            if inner is not None and inner.type == "identifier" and _text(inner) in self.elements:
+                return {"recv": "type", "recv_type": self.elements[_text(inner)]}
         if obj.type == "method_invocation" and depth < 6:
             args = obj.child_by_field_name("arguments")
             inner = {"name": _text(obj.child_by_field_name("name")),

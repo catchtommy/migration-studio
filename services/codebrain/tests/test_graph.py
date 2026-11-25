@@ -340,3 +340,49 @@ public class ProductService {
     assert names["PriceDao.xml#insertList"] == "low" and "PRICE" in names
     assert "Product.setId" not in names  # a setter of a generated class: left out, counted
     assert pack["message"] == "1 getters, setters and generated helpers on the path were left out"
+
+
+def test_loop_catch_lambda_and_collection_element_types(tmp_path):
+    from conftest import git
+    repo = tmp_path / "app"
+    repo.mkdir()
+    git(repo, "init", "-q")
+    sha = commit(repo, {"src/com/x/Item.java": """package com.x;
+
+public class Item {
+    public java.math.BigDecimal price() { return null; }
+}
+""", "src/com/x/Line.java": """package com.x;
+
+public class Line {
+    public Item item() { return null; }
+}
+""", "src/com/x/BadThing.java": "package com.x;\\n\\npublic class BadThing extends Exception {\\n    public String code() { return null; }\\n}\\n",
+        "src/com/x/Cart.java": """package com.x;
+
+import java.util.List;
+import java.util.Map;
+
+public class Cart {
+    private List<Line> lines;
+    private Map<String, Item> byId;
+
+    public void total() {
+        for (Line line : lines) {
+            line.item();
+        }
+        lines.get(0).item();
+        byId.get("a").price();
+        lines.forEach((Line l) -> l.item());
+        try {
+            total();
+        } catch (BadThing e) {
+            e.code();
+        }
+    }
+}
+"""}, "loops")
+    indexer.add_repo(P, "app", str(repo), "monolith")
+    indexer.index(P, "app", sha)
+    calls = {(a, b) for a, b, k, c in _edges() if k == "calls"}
+    assert {("Cart.total", "Line.item"), ("Cart.total", "Item.price"), ("Cart.total", "BadThing.code")} <= calls
