@@ -58,6 +58,8 @@ PROJECT_DEFAULTS: dict[str, Any] = {
     # The code graph stages ask for cited code facts (app/codebrain): "none" = no graph, the agents search the code
     "codebrain_provider": "none",
     "codebrain_url": "",  # where a Code Brain service answers (contracts/codebrain/v1), for providers that call one
+    # The platform of each git host the URL doesn't tell (app/git_platform): {host: "gitlab" | "azure_devops" | "none"}
+    "git_platforms": {},
 }
 DEFAULTS = {**GLOBAL_DEFAULTS, **PROJECT_DEFAULTS}
 NETWORK_KEYS = {"https_proxy", "no_proxy", "extra_ca_file", "copilot_cli_path", "copilot_disable_websockets"}
@@ -135,6 +137,12 @@ def _check(values: dict[str, Any], allowed: dict[str, Any], kind: str) -> None:
     url = values.get("codebrain_url")
     if url is not None and url != "" and not re.fullmatch(r"https?://[^\s/]+(/\S*)?", str(url)):
         raise KeyError("The Code Brain URL must be an http(s) address, e.g. http://codebrain:8080")
+    platforms = values.get("git_platforms")
+    if platforms is not None:
+        if not isinstance(platforms, dict) or any(
+                not isinstance(h, str) or not re.fullmatch(r"[a-z0-9.-]+(:\d+)?", h) or
+                v not in ("gitlab", "azure_devops", "none") for h, v in platforms.items()):
+            raise KeyError("git_platforms maps hosts (e.g. git.bank.local) to gitlab, azure_devops or none")
     branch = values.get("monolith_branch")
     if branch is not None and branch != "" and not valid_branch(branch):
         raise KeyError("The base branch must be a git branch or tag name, e.g. main or release/2.4")

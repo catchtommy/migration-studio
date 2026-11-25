@@ -789,6 +789,18 @@ a token for the host (or for SSH URLs), the server's own git setup is used. Toke
 `STUDIO_SECRET_KEY`, or else `backend/data/secret.key` (made on first use, mode 600). Every server sharing the
 database needs the same key, so back it up. If it's lost, users enter their tokens again.
 
+**Draft merge/pull requests and CI at the gates.** After a push to a repository on **GitLab** (the monolith) or
+**Azure DevOps** (the services), a **draft** merge request / pull request from the feature branch into its base
+branch is opened as the person who committed, with their token for the host (GitLab: a personal access token with
+`api`; Azure DevOps: Code read & write and Build read); later pushes update the same one. The run page lists them with
+their pipelines' checks (GitLab jobs; Azure DevOps statuses and build-validation policies), read again when someone
+looks, and the gates that review built code (Approve domain service, orchestrator, release) show them next to the
+documents: the reviewer decides with the build, module-boundary, acceptance, parity and switch-coverage results in
+view. A merge is noticed and recorded on the run. Hosts on `dev.azure.com`, `*.visualstudio.com` or with "gitlab" in
+their name are recognised; name others under **Project settings → Git platforms**. If one can't be opened (no token,
+the platform down), the commit still succeeds and the run page says why, with **Open it now**. After a merge, the
+repositories' own pipelines tell the code graph (templates in `ci/`).
+
 ## How it works
 
 - **Run** = one `(domain, feature)` through one workflow; one LangGraph thread, checkpointed in the studio database

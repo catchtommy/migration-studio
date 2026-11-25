@@ -211,7 +211,7 @@ function General({ project }: { project: string }) {
     },
   });
   if (!data || !form) return <p className="text-subtle">Loading…</p>;
-  const set = (key: string, value: string | number) => setForm({ ...form, [key]: value });
+  const set = (key: string, value: string | number | Record<string, string>) => setForm({ ...form, [key]: value });
   const lang = LANGUAGES.find((l) => l.key === form.language) ?? LANGUAGES[LANGUAGES.length - 1];
 
   return (
@@ -344,6 +344,18 @@ function General({ project }: { project: string }) {
             )}
           </div>
           {project === getCurrentProject() && data.settings.codebrain_provider !== "none" && <CodeGraphStatus />}
+        </section>
+
+        <section className="space-y-4">
+          <h2 className="font-semibold">Git platforms</h2>
+          <p className="text-sm text-subtle">
+            After a run pushes its feature branch, a draft merge request (GitLab) or pull request (Azure DevOps) is opened as the person who committed,
+            with their access token for the host (My settings → Git), and the gates show what its pipelines report. Hosts on dev.azure.com,
+            *.visualstudio.com or with "gitlab" in their name are recognised; name the others here.
+          </p>
+          <Field label="Hosts" hint="One per line: host = gitlab, azure_devops or none (none: no pull requests there)">
+            <GitPlatformsField value={(form.git_platforms as Record<string, string>) ?? {}} onChange={(v) => set("git_platforms", v)} />
+          </Field>
         </section>
 
         <section className="space-y-4">
@@ -624,5 +636,41 @@ export function ProjectSettingsPage() {
         <Members key={project} project={project} />
       )}
     </div>
+  );
+}
+
+const PLATFORM_KINDS = ["gitlab", "azure_devops", "none"];
+
+/** Lines of `host = platform`, parsed as they are typed; lines that don't parse are shown and left out. */
+export function parsePlatforms(text: string): { value: Record<string, string>; invalid: string[] } {
+  const value: Record<string, string> = {};
+  const invalid: string[] = [];
+  for (const raw of text.split("\n")) {
+    const line = raw.trim();
+    if (!line) continue;
+    const m = line.match(/^([a-z0-9.-]+(?::\d+)?)\s*[=:]\s*([a-z_]+)$/i);
+    if (m && PLATFORM_KINDS.includes(m[2].toLowerCase())) value[m[1].toLowerCase()] = m[2].toLowerCase();
+    else invalid.push(line);
+  }
+  return { value, invalid };
+}
+
+function GitPlatformsField({ value, onChange }: { value: Record<string, string>; onChange: (v: Record<string, string>) => void }) {
+  const [text, setText] = useState(() => Object.entries(value).map(([h, k]) => `${h} = ${k}`).join("\n"));
+  const { invalid } = parsePlatforms(text);
+  return (
+    <>
+      <textarea
+        className={`${input} font-mono`}
+        rows={3}
+        placeholder={"git.bank.local = gitlab\ntfs.bank.local = azure_devops"}
+        value={text}
+        onChange={(e) => {
+          setText(e.target.value);
+          onChange(parsePlatforms(e.target.value).value);
+        }}
+      />
+      {invalid.length > 0 && <p className="mt-1 text-xs text-bad">Not understood (left out): {invalid.join(", ")}</p>}
+    </>
   );
 }

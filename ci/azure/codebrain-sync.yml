@@ -1,0 +1,36 @@
+# Tells the code graph about every commit merged into the main branch, so its graph of this repository stays current
+# (contracts/codebrain/v1: POST /v1/sync). A steps template: add it at the end of the service's pipeline:
+#
+#   resources:
+#     repositories:
+#       - repository: templates            # wherever this file is kept
+#         type: git
+#         name: Platform/ci-templates
+#   steps:
+#     - ...                                # the build and tests
+#     - template: codebrain-sync.yml@templates
+#       parameters:
+#         repoId: loan-service             # the repository's id in the code graph
+#
+# Pipeline variables (or a variable group; make the token secret): CODEBRAIN_URL, CODEBRAIN_TOKEN, CODEBRAIN_PROJECT.
+# It never writes for pull request validation builds: only merged code is in the graph.
+
+parameters:
+  - name: repoId
+    type: string
+  - name: branch
+    type: string
+    default: refs/heads/main
+
+steps:
+  - bash: |
+      set -euo pipefail
+      curl --fail-with-body --silent --show-error --max-time 60 --retry 2 -X POST "${CODEBRAIN_URL%/}/v1/sync" \
+        -H "Authorization: Bearer ${CODEBRAIN_TOKEN}" -H "Content-Type: application/json" \
+        -d "{\"project\": \"${CODEBRAIN_PROJECT}\", \"repo_id\": \"${{ parameters.repoId }}\", \"sha\": \"$(Build.SourceVersion)\"}"
+    displayName: Sync the code graph
+    condition: and(succeeded(), eq(variables['Build.SourceBranch'], '${{ parameters.branch }}'), ne(variables['Build.Reason'], 'PullRequest'))
+    env:
+      CODEBRAIN_URL: $(CODEBRAIN_URL)
+      CODEBRAIN_TOKEN: $(CODEBRAIN_TOKEN)   # secret variables reach scripts only through env
+      CODEBRAIN_PROJECT: $(CODEBRAIN_PROJECT)

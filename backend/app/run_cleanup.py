@@ -90,6 +90,9 @@ def delete(project: str, run_ids: list[str]) -> int:
         s.query(Run).filter(Run.id.in_(ids)).delete(synchronize_session=False)
     from app import runqueue
     runqueue.forget(ids)
+    from app import pull_requests
+    for run_id in ids:
+        pull_requests.forget(run_id)
     for run_id in ids:
         get_runner().forget(run_id)  # its graph checkpoints
         common.request_stop(run_id, on=False)

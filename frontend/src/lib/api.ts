@@ -66,6 +66,38 @@ export interface RepoDelivery {
   at?: string;
   compare_url?: string | null;
   history?: { sha: string; branch: string; at: string; by: string }[];
+  pull_request?: PullRequest; // the draft merge/pull request opened after the push (GitLab, Azure DevOps)
+  pull_request_error?: string; // why it couldn't be opened
+}
+
+export interface PullRequest {
+  platform: "gitlab" | "azure_devops";
+  id: number;
+  url: string;
+  state: "open" | "merged" | "closed";
+  draft: boolean;
+  source_branch: string;
+  target_branch: string;
+  title: string;
+  merge_sha: string | null;
+  checked_at?: string;
+}
+
+export interface PullRequestCheck {
+  name: string;
+  state: "pending" | "running" | "passed" | "failed" | "cancelled" | "skipped";
+  url: string | null;
+  description: string;
+}
+
+/** A run's pull request in one repository, with its pipelines' checks as the platform reports them now. */
+export interface RunPullRequest {
+  repo: string;
+  name: string;
+  pull_request: PullRequest | null;
+  checks: PullRequestCheck[];
+  summary: "none" | "running" | "passed" | "failed";
+  error: string | null;
 }
 
 /** A step about to change code in a repository for the first time in the run: its branches to confirm. */
@@ -756,7 +788,7 @@ export interface Project {
   updated_at: string;
 }
 
-export type ProjectSettings = Record<string, string | number | boolean>;
+export type ProjectSettings = Record<string, string | number | boolean | Record<string, string>>; // git_platforms: host -> platform
 
 /** The project's code graph (app/code_graph.py): its provider, each repository's synced commit, and what the last
  * registration of the domains and features said (what matched no code). */
@@ -919,6 +951,9 @@ async function download(path: string, fallbackName: string): Promise<void> {
 export const api = {
   runs: () => request<RunSummary[]>("/runs"),
   run: (id: string, signal?: AbortSignal) => request<RunDetail>(`/runs/${id}`, { signal }),
+  pullRequests: (id: string, signal?: AbortSignal) => request<RunPullRequest[]>(`/runs/${id}/pull-requests`, { signal }),
+  openPullRequest: (id: string, repo: string) =>
+    request<PullRequest>(`/runs/${id}/pull-requests/${encodeURIComponent(repo)}`, { method: "POST" }),
   createRun: (body: { domain: string; operation: string; workflow?: string; inputs?: AgentInputs; base_branches?: Record<string, string>; feature_branch?: string }) =>
     request<Run>("/runs", json("POST", body)),
   gitPlan: (domain: string, feature: string, workflow?: string) =>

@@ -18,6 +18,7 @@ import { WorkflowUpdate } from "../components/WorkflowUpdate";
 import { DiscardRun, StartOver } from "../components/StartOver";
 import { runTokens } from "../components/TokenUsage";
 import { FailedRun, StopRun } from "../components/RunControls";
+import { hasPullRequests, PullRequests } from "../components/PullRequests";
 
 export function RunPage() {
   const canRetry = useCan("runs.start");
@@ -145,6 +146,8 @@ export function RunPage() {
       {run.status === "awaiting_approval" && run.pending_gate && (
         <ApprovalPanel key={run.pending_gate.gate + run.stages.length} runId={run.id} gate={run.pending_gate} stages={stages} coverage={run.functional_coverage} replaceOption={run.scope === "monolith"} />
       )}
+
+      {hasPullRequests(run) && <PullRequests run={run} atGate={run.status === "awaiting_approval"} />}
 
       {run.status === "awaiting_branches" && run.pending_branches && <BranchConfirmation key={`${run.pending_branches.stage}:${run.pending_branches.repository.key}`} runId={run.id} pending={run.pending_branches} />}
       {run.status === "awaiting_commit" && <CommitReview run={run} />}

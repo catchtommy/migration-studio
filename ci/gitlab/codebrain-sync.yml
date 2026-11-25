@@ -1,0 +1,30 @@
+# Tells the code graph about every commit merged into the default branch, so its graph of this repository stays
+# current (contracts/codebrain/v1: POST /v1/sync). Include it in the repository's .gitlab-ci.yml:
+#
+#   include:
+#     - project: 'platform/ci-templates'     # wherever this file is kept, or `local:` in the same repository
+#       file: 'codebrain-sync.yml'
+#
+# CI/CD variables (Settings → CI/CD → Variables; mask the token):
+#   CODEBRAIN_URL       e.g. https://codebrain.bank.local
+#   CODEBRAIN_TOKEN     the Code Brain's service token (CODEBRAIN_TOKEN on the service)
+#   CODEBRAIN_PROJECT   the Studio project key, e.g. iprompt
+#   CODEBRAIN_REPO_ID   the repository's id in the code graph, e.g. monolith
+#
+# It never writes for merge request pipelines: only merged code is in the graph. A failed call fails this job (and
+# the pipeline shows it) without undoing anything; run the job again, or re-sync from the Studio's Code graph panel.
+# Uses any image with curl (CODEBRAIN_SYNC_IMAGE, e.g. from the bank's registry).
+
+codebrain-sync:
+  stage: .post
+  image: ${CODEBRAIN_SYNC_IMAGE}
+  variables:
+    CODEBRAIN_SYNC_IMAGE: curlimages/curl:8.5.0
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "push"'
+  retry: 2
+  script:
+    - |
+      curl --fail-with-body --silent --show-error --max-time 60 -X POST "${CODEBRAIN_URL%/}/v1/sync" \
+        -H "Authorization: Bearer ${CODEBRAIN_TOKEN}" -H "Content-Type: application/json" \
+        -d "{\"project\": \"${CODEBRAIN_PROJECT}\", \"repo_id\": \"${CODEBRAIN_REPO_ID}\", \"sha\": \"${CI_COMMIT_SHA}\"}"

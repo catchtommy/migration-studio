@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import threading
 import time
 from pathlib import Path
@@ -23,7 +24,7 @@ from app.config import queued_runs, settings
 from app.db.models import Approval, Artifact, AuditEvent, Domain, Question, Run, StageExecution, utcnow
 from app.db.session import emit, emitted, get_db, session_scope
 from app import (agent_store, auth, code_graph, contracts_store, delivery, discovery_store, document_export,
-                 domain_modules, gate_checklist, projects, repos, run_cleanup, run_workflow, settings_store, workflow_store, workspace)
+                 domain_modules, gate_checklist, projects, pull_requests, repos, run_cleanup, run_workflow, settings_store, workflow_store, workspace)
 from app.auth import CurrentUser, ProjectAccess, project_context, require, require_admin
 from app.domain_store import normalize_inputs
 from app.orchestrator import graph, questions
@@ -960,11 +961,46 @@ def commit_changes(run_id: str, body: CommitIn, db: Session = Depends(get_db),
                                  body.resolutions, body.latest_sha, body.head_sha)
     except (delivery.DeliveryError, git_ops.GitError) as e:
         raise HTTPException(409, str(e))
+    # a draft merge/pull request on GitLab or Azure DevOps (app/pull_requests.py); never fails the commit
+    try:
+        opened = pull_requests.open_for(run_id, body.repo, user.id)
+    except Exception:  # noqa: BLE001 - logged; Open again on the run page retries
+        logging.getLogger(__name__).exception("Opening the pull request of run %s failed", run_id)
+        opened = None
+    if opened:
+        result = {**result, "pull_request": opened}
     if after_step:
         _go_on(run_id)  # committed right after the step: the workflow continues
     else:
         workspace.release_if_completed(run_id)  # the last commit finished the run
     return result
+
+
+@router.get("/runs/{run_id}/pull-requests")
+def run_pull_requests(run_id: str, db: Session = Depends(get_db), user: CurrentUser = Depends(auth.current_user)) -> list:
+    """The run's draft merge/pull requests with their pipelines' checks, read from GitLab or Azure DevOps (as the
+    person looking, with their access token for the host), and the repositories where one couldn't be opened."""
+    _run_or_404(db, run_id)
+    db.close()  # the platforms may take a while to answer
+    return pull_requests.statuses(run_id, user.id)
+
+
+@router.post("/runs/{run_id}/pull-requests/{repo}")
+def open_pull_request(run_id: str, repo: str, db: Session = Depends(get_db),
+                      user: CurrentUser = Depends(require("runs.approve"))) -> dict:
+    """Open the repository's pull request again (after one couldn't be: no access token, the platform down)."""
+    run = _run_or_404(db, run_id)
+    record = ((run.delivery or {}).get("repos") or {}).get(repo)
+    if not record or record.get("status") != "pushed":
+        raise HTTPException(409, "Nothing was pushed to that repository yet")
+    db.close()
+    opened = pull_requests.open_for(run_id, repo, user.id)
+    if opened is None:
+        found = ((pull_requests.statuses(run_id, user.id)) or [])
+        error = next((p["error"] for p in found if p["repo"] == repo and p["error"]), None)
+        raise HTTPException(409, error or "The repository is on no platform the Studio opens pull requests on "
+                                          "(GitLab, Azure DevOps): set it in Project settings → Git platforms")
+    return opened
 
 
 def _go_on(run_id: str) -> None:
