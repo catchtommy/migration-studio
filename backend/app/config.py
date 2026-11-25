@@ -28,6 +28,8 @@ class Settings(BaseSettings):
     # Claude API credentials, when Claude is the AI provider: from the environment or backend/.env.
     anthropic_api_key: str = Field("", validation_alias="ANTHROPIC_API_KEY")
     anthropic_auth_token: str = Field("", validation_alias="ANTHROPIC_AUTH_TOKEN")
+    # The service token the Studio presents to a Code Brain over HTTP (app/codebrain/http.py), if it asks for one
+    codebrain_token: str = ""
     stub_questions: bool = False  # stub agents ask a question per stage, to exercise the question UI without Claude
 
     @field_validator("data_dir")

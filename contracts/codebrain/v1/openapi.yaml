@@ -1,0 +1,265 @@
+openapi: 3.0.3
+info:
+  title: Migration Studio Code Brain contract
+  version: 1.0.0-draft
+  description: |
+    The contract between Migration Studio and any Code Brain (code graph service): our own local one or a
+    third party's. The Studio reaches a Code Brain only through this contract (backend/app/codebrain/port.py
+    is the same contract in Python), never through its storage or code, so a Code Brain can be swapped or
+    removed without changing the Studio's workflow.
+
+    Rules every implementation follows:
+    - Every fact carries citations (repo, sha, path, lines) and every response says the commit it describes (graph_sha).
+    - A feature is named by its domain and key together (keys are unique within a domain only).
+    - The graph holds legacy code and merged target code only. Pull request checks and a run's unmerged work never
+      write to it; a run reads its own work from its workspace.
+    - Answers that can't be given (not indexed at that commit, still syncing) return available=false with a message,
+      not an error: the Studio's stage then goes on without a graph.
+servers:
+  - url: http://codebrain:8080
+security:
+  - serviceToken: []
+paths:
+  /v1/anchors:
+    put:
+      summary: Register the project's domains and features (replaces the earlier registration; idempotent)
+      operationId: registerAnchors
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [project, domains, features]
+              properties:
+                project: {type: string}
+                domains: {type: array, items: {$ref: '#/components/schemas/DomainAnchor'}}
+                features: {type: array, items: {$ref: '#/components/schemas/FeatureAnchor'}}
+      responses:
+        '200': {description: How they matched the code, content: {application/json: {schema: {$ref: '#/components/schemas/AnchorReport'}}}}
+  /v1/features/{domain}/{key}/context:
+    get:
+      summary: A feature's legacy code from its entry points down to the SQL and tables
+      operationId: featureContext
+      parameters:
+        - {$ref: '#/components/parameters/Project'}
+        - {name: domain, in: path, required: true, schema: {type: string}}
+        - {name: key, in: path, required: true, schema: {type: string}}
+        - {$ref: '#/components/parameters/Sha'}
+      responses:
+        '200': {description: The feature pack, content: {application/json: {schema: {$ref: '#/components/schemas/FeaturePack'}}}}
+  /v1/task-pack:
+    post:
+      summary: What one step of a run needs from the legacy and the merged target code
+      operationId: taskPack
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [project, run_id, stage, feature]
+              properties:
+                project: {type: string}
+                run_id: {type: string}
+                stage: {type: string, description: 'The workflow step, e.g. modular_monolith'}
+                feature: {$ref: '#/components/schemas/FeatureRef'}
+                sha: {type: string}
+      responses:
+        '200': {description: The task pack, content: {application/json: {schema: {$ref: '#/components/schemas/TaskPack'}}}}
+  /v1/impact:
+    post:
+      summary: Callers, cross-domain reach and hotspots of a feature or of files
+      operationId: impact
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [project]
+              properties:
+                project: {type: string}
+                feature: {$ref: '#/components/schemas/FeatureRef'}
+                files: {type: array, items: {$ref: '#/components/schemas/FileRef'}}
+                sha: {type: string}
+      responses:
+        '200': {description: The impact, content: {application/json: {schema: {$ref: '#/components/schemas/ImpactResult'}}}}
+  /v1/reuse:
+    get:
+      summary: APIs that already exist in the migrated code for a capability
+      operationId: reuseCheck
+      parameters:
+        - {$ref: '#/components/parameters/Project'}
+        - {name: capability, in: query, required: true, schema: {type: string}}
+        - {name: domain, in: query, schema: {type: string}}
+      responses:
+        '200': {description: Existing APIs, content: {application/json: {schema: {$ref: '#/components/schemas/ReuseResult'}}}}
+  /v1/sync:
+    post:
+      summary: Bring a repository's graph up to a commit (CI post-merge step, or a manual re-sync)
+      operationId: sync
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [project, repo_id, sha]
+              properties:
+                project: {type: string}
+                repo_id: {type: string}
+                sha: {type: string}
+      responses:
+        '202': {description: Accepted, content: {application/json: {schema: {$ref: '#/components/schemas/SyncTicket'}}}}
+  /v1/status:
+    get:
+      summary: The commit each repository's graph was last synced to
+      operationId: status
+      parameters: [{$ref: '#/components/parameters/Project'}]
+      responses:
+        '200': {description: Status, content: {application/json: {schema: {$ref: '#/components/schemas/BrainStatus'}}}}
+  # The Code Graph view's endpoints (/v1/subgraph, /v1/search, /v1/neighbors, /v1/path, /v1/diff) are added in v1.1.
+components:
+  securitySchemes:
+    serviceToken: {type: http, scheme: bearer}
+  parameters:
+    Project: {name: project, in: query, required: true, schema: {type: string}}
+    Sha: {name: sha, in: query, required: false, description: 'Default: the latest synced commit', schema: {type: string}}
+  schemas:
+    Citation:
+      type: object
+      required: [repo, sha, path]
+      properties:
+        repo: {type: string}
+        sha: {type: string}
+        path: {type: string}
+        start_line: {type: integer, nullable: true}
+        end_line: {type: integer, nullable: true}
+    FeatureRef:
+      type: object
+      required: [domain, key]
+      properties:
+        domain: {type: string}
+        key: {type: string}
+    CodeFact:
+      type: object
+      required: [kind, name]
+      properties:
+        kind: {type: string, description: 'endpoint | class | method | sql | table | caller | library | rule | test'}
+        name: {type: string}
+        summary: {type: string}
+        confidence: {type: string, enum: [high, low]}
+        lifecycle: {type: string, enum: [legacy, module, service, deprecated], nullable: true}
+        citations: {type: array, items: {$ref: '#/components/schemas/Citation'}}
+    FileRef:
+      type: object
+      required: [repo, path]
+      properties:
+        repo: {type: string}
+        path: {type: string}
+        reason: {type: string}
+    TargetApi:
+      type: object
+      required: [name]
+      properties:
+        name: {type: string}
+        domain: {type: string, nullable: true}
+        kind: {type: string, description: 'rest | event | java-interface'}
+        lifecycle: {type: string, enum: [legacy, module, service, deprecated], nullable: true}
+        citations: {type: array, items: {$ref: '#/components/schemas/Citation'}}
+    BrainResult:
+      type: object
+      required: [provider, available]
+      properties:
+        provider: {type: string}
+        available: {type: boolean}
+        graph_sha: {type: string, nullable: true}
+        message: {type: string}
+    FeaturePack:
+      allOf:
+        - $ref: '#/components/schemas/BrainResult'
+        - type: object
+          required: [feature]
+          properties:
+            feature: {$ref: '#/components/schemas/FeatureRef'}
+            facts: {type: array, items: {$ref: '#/components/schemas/CodeFact'}}
+    TaskPack:
+      allOf:
+        - $ref: '#/components/schemas/BrainResult'
+        - type: object
+          required: [run_id, stage]
+          properties:
+            run_id: {type: string}
+            stage: {type: string}
+            facts: {type: array, items: {$ref: '#/components/schemas/CodeFact'}}
+            target_apis: {type: array, items: {$ref: '#/components/schemas/TargetApi'}}
+    ImpactResult:
+      allOf:
+        - $ref: '#/components/schemas/BrainResult'
+        - type: object
+          properties:
+            files: {type: array, items: {$ref: '#/components/schemas/FileRef'}}
+            callers: {type: array, items: {$ref: '#/components/schemas/CodeFact'}}
+            hotspots: {type: array, items: {$ref: '#/components/schemas/FileRef'}}
+            readiness: {type: number, nullable: true}
+    ReuseResult:
+      allOf:
+        - $ref: '#/components/schemas/BrainResult'
+        - type: object
+          properties:
+            apis: {type: array, items: {$ref: '#/components/schemas/TargetApi'}}
+    SyncTicket:
+      allOf:
+        - $ref: '#/components/schemas/BrainResult'
+        - type: object
+          properties:
+            accepted: {type: boolean}
+            repo_id: {type: string}
+            sha: {type: string}
+    RepoSyncState:
+      type: object
+      required: [repo_id, role]
+      properties:
+        repo_id: {type: string}
+        role: {type: string, enum: [monolith, service]}
+        synced_sha: {type: string, nullable: true}
+        status: {type: string, description: 'synced | syncing | failed | unknown'}
+    BrainStatus:
+      allOf:
+        - $ref: '#/components/schemas/BrainResult'
+        - type: object
+          properties:
+            repos: {type: array, items: {$ref: '#/components/schemas/RepoSyncState'}}
+            ui_url: {type: string, nullable: true}
+    DomainAnchor:
+      type: object
+      required: [key]
+      properties:
+        key: {type: string}
+        name: {type: string}
+        owned_packages: {type: array, items: {type: string}}
+        owned_tables: {type: array, items: {type: string}}
+    FeatureAnchor:
+      type: object
+      required: [feature]
+      properties:
+        feature: {$ref: '#/components/schemas/FeatureRef'}
+        name: {type: string}
+        entry_points: {type: array, items: {type: string}}
+        tables: {type: array, items: {type: string}}
+    UnresolvedAnchor:
+      type: object
+      required: [value]
+      properties:
+        feature: {$ref: '#/components/schemas/FeatureRef'}
+        domain: {type: string, nullable: true}
+        value: {type: string}
+        reason: {type: string}
+    AnchorReport:
+      allOf:
+        - $ref: '#/components/schemas/BrainResult'
+        - type: object
+          properties:
+            registered: {type: integer}
+            unresolved: {type: array, items: {$ref: '#/components/schemas/UnresolvedAnchor'}}

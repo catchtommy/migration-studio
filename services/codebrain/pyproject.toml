@@ -1,0 +1,31 @@
+[project]
+name = "codebrain"
+version = "0.1.0"
+description = "Migration Studio's local Code Brain: a code graph of the monolith and the migrated code, answering contracts/codebrain/v1"
+requires-python = ">=3.12"
+dependencies = [
+    "tree-sitter>=0.23,<0.26",
+    "tree-sitter-java>=0.23,<0.24",
+    "sqlglot>=25",
+    "sqlalchemy>=2.0",
+    "oracledb>=2",
+    "psycopg[binary]>=3.1",
+    "fastapi>=0.110",
+    "uvicorn>=0.29",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "httpx>=0.27"]
+
+[project.scripts]
+codebrain = "codebrain.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["codebrain*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

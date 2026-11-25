@@ -1,0 +1,47 @@
+"""The one way the Studio reaches a Code Brain. Stages, gates and agent tools call these methods only; which
+service answers (none, our own, a third party's) is the project's `codebrain_provider` setting. Nothing in the
+Studio reads a Code Brain's storage or imports its code, so a provider can be swapped or removed without changing
+the workflow (contracts/codebrain/v1/openapi.yaml is the same contract over HTTP)."""
+
+from typing import Protocol, runtime_checkable
+
+from app.codebrain.models import (AnchorReport, BrainStatus, DomainAnchor, FeatureAnchor, FeaturePack, FeatureRef,
+                                  FileRef, ImpactResult, ReuseResult, SyncTicket, TaskPack)
+
+
+@runtime_checkable
+class CodeBrain(Protocol):
+    name: str  # the provider, as the setting names it
+
+    def feature_context(self, project: str, feature: FeatureRef, sha: str | None = None) -> FeaturePack:
+        """A feature's legacy code from its entry points down to the SQL and tables (a run's analysis)."""
+        ...
+
+    def task_pack(self, project: str, run_id: str, stage: str, feature: FeatureRef,
+                  sha: str | None = None) -> TaskPack:
+        """What a step of a run needs from the legacy and the merged target code."""
+        ...
+
+    def impact(self, project: str, feature: FeatureRef | None = None, files: list[FileRef] | None = None,
+               sha: str | None = None) -> ImpactResult:
+        """Callers, cross-domain reach and hotspots of a feature or of files: what a run reserves before it
+        changes code."""
+        ...
+
+    def reuse_check(self, project: str, capability: str, domain: str | None = None) -> ReuseResult:
+        """APIs that already exist in the migrated code for a capability (a design reuses them)."""
+        ...
+
+    def sync(self, project: str, repo_id: str, sha: str) -> SyncTicket:
+        """Bring the graph of a repository up to a commit (CI calls this after a merge; also a manual re-sync)."""
+        ...
+
+    def status(self, project: str) -> BrainStatus:
+        """The commit each repository's graph was last synced to."""
+        ...
+
+    def register_anchors(self, project: str, domains: list[DomainAnchor],
+                         features: list[FeatureAnchor]) -> AnchorReport:
+        """Tell the graph the project's domains and features (after discovery, a feature move, or when connecting
+        a project discovered before). Replaces the earlier registration; idempotent."""
+        ...

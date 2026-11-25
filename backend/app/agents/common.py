@@ -327,6 +327,10 @@ def brief(ctx: AgentContext) -> str:
     docs = documentation_brief(ctx)
     if docs:
         parts.append(docs)
+    from app.agents.code_facts import code_facts_brief
+    facts = code_facts_brief(ctx)
+    if facts:
+        parts.append(facts)
     no_spec = no_spec_brief(ctx)
     if no_spec:
         parts.append(no_spec)

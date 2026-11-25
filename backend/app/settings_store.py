@@ -55,6 +55,9 @@ PROJECT_DEFAULTS: dict[str, Any] = {
     "base_package_prefix": "",
     # The migration workflow a new run uses unless its domain has a default of its own; "" = the Standard migration
     "default_workflow": "",
+    # The code graph stages ask for cited code facts (app/codebrain): "none" = no graph, the agents search the code
+    "codebrain_provider": "none",
+    "codebrain_url": "",  # where a Code Brain service answers (contracts/codebrain/v1), for providers that call one
 }
 DEFAULTS = {**GLOBAL_DEFAULTS, **PROJECT_DEFAULTS}
 NETWORK_KEYS = {"https_proxy", "no_proxy", "extra_ca_file", "copilot_cli_path", "copilot_disable_websockets"}
@@ -124,6 +127,14 @@ def _check(values: dict[str, Any], allowed: dict[str, Any], kind: str) -> None:
     prefix = values.get("base_package_prefix")
     if prefix is not None and prefix != "" and not re.fullmatch(r"[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*", str(prefix)):
         raise KeyError("The base package prefix must be a Java package in lower case, e.g. com.acme")
+    provider = values.get("codebrain_provider")
+    if provider is not None:
+        from app.codebrain import PROVIDERS
+        if provider not in PROVIDERS:
+            raise KeyError(f"codebrain_provider must be one of {', '.join(PROVIDERS)}")
+    url = values.get("codebrain_url")
+    if url is not None and url != "" and not re.fullmatch(r"https?://[^\s/]+(/\S*)?", str(url)):
+        raise KeyError("The Code Brain URL must be an http(s) address, e.g. http://codebrain:8080")
     branch = values.get("monolith_branch")
     if branch is not None and branch != "" and not valid_branch(branch):
         raise KeyError("The base branch must be a git branch or tag name, e.g. main or release/2.4")

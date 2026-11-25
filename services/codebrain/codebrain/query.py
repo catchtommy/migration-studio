@@ -1,0 +1,378 @@
+"""Answering the Studio (contracts/codebrain/v1): a feature's code from its entry points down to the tables, who
+else calls it, APIs that already exist in the migrated code, a step's task pack, and the domains' and features'
+anchors. Answers are plain dicts in the contract's shapes; every fact cites the file and lines it comes from."""
+
+import threading
+from collections import defaultdict
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from codebrain import indexer
+from codebrain.db import Anchor, Edge, Manifest, Node, Repo, Snapshot, session
+
+PROVIDER = "local"
+FORWARD = ("routes_to", "calls", "executes", "reads", "writes")
+CALLED_BY = ("calls", "routes_to", "executes", "injects")
+MAX_DEPTH = 8
+MAX_NODES = 400
+MAX_CALLERS = 200
+CHUNK = 900  # values per IN list (Oracle takes 1000)
+ORDER = {"endpoint": 0, "class": 1, "interface": 1, "method": 2, "sql": 3, "table": 4}
+
+
+def _result(available: bool = True, message: str = "", graph_sha: str | None = None, **rest) -> dict:
+    return {"provider": PROVIDER, "available": available, "graph_sha": graph_sha, "message": message, **rest}
+
+
+def _chunks(values):
+    values = list(values)
+    for i in range(0, len(values), CHUNK):
+        yield values[i:i + CHUNK]
+
+
+# --- which commit ---------------------------------------------------------------------------------------------------
+
+class _Graph:
+    """A repository at a commit: its nodes are those of the files its manifest lists."""
+
+    def __init__(self, s: Session, repo: Repo, snap: Snapshot):
+        self.s, self.repo, self.snap = s, repo, snap
+        self.blobs = select(Manifest.blob_sha).where(Manifest.snapshot_id == snap.id)
+        self._paths: dict[str, str] = {}
+
+    def nodes(self, *where) -> list[Node]:
+        return list(self.s.execute(select(Node).where(Node.blob_sha.in_(self.blobs), *where)).scalars())
+
+    def edges(self, ids, kinds, reverse: bool = False) -> list[Edge]:
+        end = Edge.dst if reverse else Edge.src
+        out: list[Edge] = []
+        for chunk in _chunks(ids):
+            out += self.s.execute(select(Edge).where(Edge.snapshot_id == self.snap.id, end.in_(chunk),
+                                                     Edge.kind.in_(kinds))).scalars()
+        return out
+
+    def by_id(self, ids) -> dict[int, Node]:
+        out: dict[int, Node] = {}
+        for chunk in _chunks(ids):
+            out.update({n.id: n for n in self.s.execute(select(Node).where(Node.id.in_(chunk))).scalars()})
+        return out
+
+    def path(self, blob: str) -> str | None:
+        if blob and blob not in self._paths:
+            self._paths[blob] = self.s.execute(select(Manifest.path).where(
+                Manifest.snapshot_id == self.snap.id, Manifest.blob_sha == blob)).scalar()
+        return self._paths.get(blob)
+
+    def citation(self, node: Node) -> list[dict]:
+        path = self.path(node.blob_sha)
+        if not path:
+            return []
+        return [{"repo": self.repo.repo_id, "sha": self.snap.sha, "path": path, "start_line": node.start_line,
+                 "end_line": node.end_line}]
+
+    # --- what the Studio calls the code --------------------------------------------------------------------------
+    def match(self, value: str) -> list[Node]:
+        """The code an anchor names: /loan/create.do, LoanController.create, LoanMapper.xml#insertLoan,
+        com.acme.loan.LoanService, LoanService, src/.../LoanService.java."""
+        v = value.strip()
+        if " " in v and v.split(" ", 1)[0].isupper():  # "POST /loan/create"
+            v = v.split(" ", 1)[1]
+        if v.startswith("/"):
+            return [n for n in self.nodes(Node.kind == "endpoint") if n.name == v or n.name.rstrip("/") == v.rstrip(
+                "/") or (n.attrs or {}).get("struts_path") == v]
+        if "#" in v:
+            file, _, sid = v.partition("#")
+            return [n for n in self.nodes(Node.kind == "sql", Node.name.like(f"%#{sid}"))
+                    if n.name == v or (self.path(n.blob_sha) or "").endswith(file)]
+        if v.endswith(".java"):
+            blobs = select(Manifest.blob_sha).where(Manifest.snapshot_id == self.snap.id, Manifest.path.like(f"%{v}"))
+            return list(self.s.execute(select(Node).where(Node.blob_sha.in_(blobs),
+                                                          Node.kind.in_(("class", "interface", "enum")))).scalars())
+        last = v.rsplit(".", 1)[-1]
+        if "." in v and last[:1].islower():  # Class.method or com.x.Class.method
+            cls = v.rsplit(".", 1)[0]
+            return [n for n in self.nodes(Node.kind == "method", Node.name.like(f"%.{last}"))
+                    if n.name == f"{cls.rsplit('.', 1)[-1]}.{last}" and
+                    ((n.attrs or {}).get("class", "") == cls or (n.attrs or {}).get("class", "").endswith("." + cls)
+                     or "." not in cls)]
+        return self.nodes(Node.kind.in_(("class", "interface", "enum")), (Node.fqn == v) | (Node.name == v))
+
+
+def _graphs(s: Session, project: str, role: str, sha: str | None = None) -> tuple[list[_Graph], str]:
+    """The project's repositories of a role at `sha` (when indexed there) or at their latest sync."""
+    graphs, notes = [], []
+    for repo in s.execute(select(Repo).where(Repo.project == project, Repo.role == role)).scalars():
+        snap = None
+        if sha:
+            snap = s.execute(select(Snapshot).where(Snapshot.repo_pk == repo.id, Snapshot.sha == sha,
+                                                    Snapshot.status == "ready")).scalar()
+        if snap is None and repo.synced_sha:
+            snap = s.execute(select(Snapshot).where(Snapshot.repo_pk == repo.id, Snapshot.sha == repo.synced_sha,
+                                                    Snapshot.status == "ready")).scalar()
+            if snap is not None and sha and role == "monolith":
+                notes.append(f"{repo.repo_id} isn't indexed at {sha[:10]}: these facts are from {snap.sha[:10]}")
+        if snap is not None:
+            graphs.append(_Graph(s, repo, snap))
+    return graphs, "; ".join(notes)
+
+
+# --- a feature's code -----------------------------------------------------------------------------------------------
+
+def _anchors(s: Session, project: str, domain: str, feature: str | None, kind: str = "entry_point") -> list[str]:
+    return list(s.execute(select(Anchor.value).where(Anchor.project == project, Anchor.domain == domain,
+                                                     Anchor.feature == feature, Anchor.kind == kind)).scalars())
+
+
+def _slice(g: _Graph, starts: list[Node]) -> tuple[dict[int, Node], dict[int, int], dict[int, str], list[Edge]]:
+    """Everything reachable from the entry points (calls, routes, SQL, tables): nodes, depth, confidence, edges."""
+    nodes = {n.id: n for n in starts}
+    depth = {n.id: 0 for n in starts}
+    sure = {n.id: "high" for n in starts}
+    edges: list[Edge] = []
+    frontier = list(nodes)
+    for level in range(1, MAX_DEPTH + 1):
+        if not frontier or len(nodes) >= MAX_NODES:
+            break
+        found = g.edges(frontier, FORWARD)
+        edges += found
+        new = [e for e in found if e.dst not in nodes]
+        fresh = g.by_id({e.dst for e in new})
+        frontier = []
+        for e in new:
+            if e.dst in nodes or e.dst not in fresh or len(nodes) >= MAX_NODES:
+                continue
+            nodes[e.dst] = fresh[e.dst]
+            depth[e.dst] = level
+            sure[e.dst] = "low" if e.confidence == "low" or sure.get(e.src) == "low" else "high"
+            frontier.append(e.dst)
+    return nodes, depth, sure, edges
+
+
+def _fact(g: _Graph, n: Node, confidence: str = "high", summary: str = "", kind: str | None = None) -> dict:
+    return {"kind": kind or n.kind, "name": n.name if n.kind != "endpoint" else n.fqn, "summary": summary,
+            "confidence": confidence, "lifecycle": "legacy" if g.repo.role == "monolith" else "service",
+            "citations": g.citation(n)}
+
+
+def _summaries(nodes: dict[int, Node], edges: list[Edge], starts: set[int]) -> dict[int, str]:
+    out: dict[int, str] = {}
+    reads, writes = defaultdict(list), defaultdict(list)
+    for e in edges:
+        if e.kind in ("reads", "writes") and e.dst in nodes:
+            (reads if e.kind == "reads" else writes)[e.src].append(nodes[e.dst].fqn)
+    for nid, n in nodes.items():
+        if n.kind == "sql":
+            parts = [(n.attrs or {}).get("op", "")]
+            if writes[nid]:
+                parts.append("writes " + ", ".join(sorted(set(writes[nid]))))
+            if reads[nid]:
+                parts.append("reads " + ", ".join(sorted(set(reads[nid]))))
+            out[nid] = "; ".join(p for p in parts if p)
+        elif n.kind == "endpoint":
+            out[nid] = f"handled by {(n.attrs or {}).get('handler', '')}".strip()
+        elif nid in starts:
+            out[nid] = "entry point"
+    return out
+
+
+def feature_context(project: str, domain: str, key: str, sha: str | None = None) -> dict:
+    with session() as s:
+        feature = {"domain": domain, "key": key}
+        values = _anchors(s, project, domain, key)
+        graphs, note = _graphs(s, project, "monolith", sha)
+        if not graphs:
+            return _result(False, "The monolith isn't indexed yet", feature=feature, facts=[])
+        if not values:
+            return _result(False, f"No entry points are registered for {domain}/{key}", graphs[0].snap.sha,
+                           feature=feature, facts=[])
+        facts, missing = [], []
+        for g in graphs:
+            starts = []
+            for v in values:
+                found = g.match(v)
+                starts += found
+                if not found:
+                    missing.append(v)
+            if not starts:
+                continue
+            nodes, depth, sure, edges = _slice(g, starts)
+            summary = _summaries(nodes, edges, {n.id for n in starts})
+            for nid in sorted(nodes, key=lambda i: (depth[i], ORDER.get(nodes[i].kind, 9), nodes[i].name)):
+                facts.append(_fact(g, nodes[nid], sure[nid], summary.get(nid, "")))
+        messages = [note] if note else []
+        if missing:
+            messages.append("Entry points not found in the code: " + ", ".join(sorted(set(missing))))
+        return _result(bool(facts), "; ".join(messages) or "", graphs[0].snap.sha, feature=feature, facts=facts)
+
+
+def impact(project: str, feature: dict | None = None, files: list[dict] | None = None,
+           sha: str | None = None) -> dict:
+    with session() as s:
+        graphs, note = _graphs(s, project, "monolith", sha)
+        if not graphs:
+            return _result(False, "The monolith isn't indexed yet", files=files or [])
+        out_files, callers, hotspots, tables = [], [], [], []
+        inside_total = outside_total = 0
+        for g in graphs:
+            starts: list[Node] = []
+            if feature:
+                for v in _anchors(s, project, feature["domain"], feature["key"]):
+                    starts += g.match(v)
+            for f in files or []:
+                if f.get("repo") in (None, "", g.repo.repo_id):
+                    blobs = select(Manifest.blob_sha).where(Manifest.snapshot_id == g.snap.id,
+                                                            Manifest.path == f["path"])
+                    starts += list(s.execute(select(Node).where(Node.blob_sha.in_(blobs))).scalars())
+            if not starts:
+                continue
+            nodes, _, _, edges = _slice(g, starts)
+            code = {nid for nid, n in nodes.items() if n.kind != "table"}
+            inside_total += len(code)
+            for path in sorted({g.path(n.blob_sha) for nid, n in nodes.items() if nid in code} - {None}):
+                out_files.append({"repo": g.repo.repo_id, "path": path, "reason": "in the feature's code"})
+            incoming = [e for e in g.edges(code, CALLED_BY, reverse=True) if e.src not in nodes]
+            sources = g.by_id({e.src for e in incoming})
+            outside_total += len({e.src for e in incoming})
+            fan_in: dict[int, set] = defaultdict(set)
+            reaches: dict[int, dict[str, list[str]]] = defaultdict(lambda: defaultdict(list))
+            sure: dict[int, str] = {}
+            for e in incoming:
+                src = sources.get(e.src)
+                if src is None:
+                    continue
+                fan_in[e.dst].add((src.attrs or {}).get("class", src.fqn))
+                reaches[src.id][e.kind.replace("_", " ")].append(nodes[e.dst].name)
+                sure[src.id] = "high" if e.confidence == "high" or sure.get(src.id) == "high" else "low"
+            for src_id, how in list(reaches.items())[:MAX_CALLERS]:
+                summary = "; ".join(f"{kind} {', '.join(sorted(set(names)))}" for kind, names in how.items())
+                callers.append(_fact(g, sources[src_id], sure[src_id], summary, kind="caller"))
+            for path in sorted({g.path(sources[e.src].blob_sha) for e in incoming if e.src in sources} - {None}):
+                out_files.append({"repo": g.repo.repo_id, "path": path, "reason": "calls the feature's code"})
+            for nid, who in sorted(fan_in.items(), key=lambda kv: -len(kv[1]))[:15]:
+                if len(who) >= 3:
+                    hotspots.append({"repo": g.repo.repo_id, "path": g.path(nodes[nid].blob_sha) or nodes[nid].name,
+                                     "reason": f"{nodes[nid].name}: {len(who)} callers outside the feature"})
+            for nid, n in nodes.items():  # tables the rest of the code uses too
+                if n.kind != "table":
+                    continue
+                users = [e for e in g.edges([nid], ("reads", "writes"), reverse=True) if e.src not in nodes]
+                if users:
+                    tables.append({"kind": "table", "name": n.fqn, "confidence": "high", "lifecycle": "legacy",
+                                   "summary": f"also used by {len(users)} SQL statement(s) outside the feature",
+                                   "citations": []})
+        readiness = (round(inside_total / (inside_total + outside_total), 2) if inside_total else None)
+        return _result(bool(out_files), note, graphs[0].snap.sha, files=out_files or files or [],
+                       callers=callers + tables, hotspots=hotspots, readiness=readiness)
+
+
+def reuse_check(project: str, capability: str, domain: str | None = None) -> dict:
+    """Endpoints of the migrated services that look like the capability (its words in their path or handler), and
+    every endpoint of the domain's own services."""
+    words = {w for w in "".join(c if c.isalnum() else " " for c in capability.lower()).split() if len(w) > 2}
+    with session() as s:
+        graphs, _ = _graphs(s, project, "service")
+        if not graphs:
+            return _result(True, "No migrated service is indexed yet", apis=[])
+        apis = []
+        for g in graphs:
+            own = bool(domain) and domain.lower() in g.repo.repo_id.lower()
+            for n in g.nodes(Node.kind == "endpoint"):
+                text = f"{n.fqn} {(n.attrs or {}).get('handler', '')}".lower()
+                if own or any(w in text for w in words):
+                    apis.append({"name": n.fqn, "domain": domain if own else None, "kind": "rest",
+                                 "lifecycle": "service", "citations": g.citation(n)})
+        return _result(True, "", graphs[0].snap.sha, apis=apis)
+
+
+def task_pack(project: str, run_id: str, stage: str, feature: dict, sha: str | None = None) -> dict:
+    """A step's legacy code (the feature's slice and its outside callers) and the migrated APIs of its domain."""
+    context = feature_context(project, feature["domain"], feature["key"], sha)
+    reach = impact(project, feature=feature, sha=sha)
+    apis = reuse_check(project, feature["key"], feature["domain"])["apis"]
+    facts = context["facts"] + [f for f in reach.get("callers", [])]
+    return _result(bool(facts) or bool(apis), context["message"], context["graph_sha"], run_id=run_id, stage=stage,
+                   facts=facts, target_apis=apis)
+
+
+# --- the Studio's domains and features ------------------------------------------------------------------------------
+
+def register_anchors(project: str, domains: list[dict], features: list[dict]) -> dict:
+    with session() as s:
+        s.query(Anchor).filter(Anchor.project == project).delete()
+        rows = []
+        for d in domains:
+            rows += [Anchor(project=project, domain=d["key"], feature=None, kind="package", value=p)
+                     for p in d.get("owned_packages") or []]
+            rows += [Anchor(project=project, domain=d["key"], feature=None, kind="table", value=t.upper())
+                     for t in d.get("owned_tables") or []]
+        for f in features:
+            ref = f["feature"]
+            rows += [Anchor(project=project, domain=ref["domain"], feature=ref["key"], kind="entry_point", value=v)
+                     for v in f.get("entry_points") or []]
+        s.add_all(rows)
+        s.flush()
+        graphs, _ = _graphs(s, project, "monolith")
+        if not graphs:
+            return _result(True, "Registered; the monolith isn't indexed yet, so nothing was matched",
+                           registered=len(rows), unresolved=[])
+        unresolved = []
+        classes = {n.fqn for g in graphs for n in g.nodes(Node.kind.in_(("class", "interface", "enum")))}
+        tables = {n.fqn for g in graphs for n in g.by_id({e.dst for e in s.execute(select(Edge).where(
+            Edge.snapshot_id.in_([g.snap.id for g in graphs]), Edge.kind.in_(("reads", "writes")))).scalars()
+        }).values()}
+        for f in features:
+            ref = f["feature"]
+            for v in f.get("entry_points") or []:
+                if not any(g.match(v) for g in graphs):
+                    unresolved.append({"feature": ref, "domain": ref["domain"], "value": v,
+                                       "reason": "no such entry point in the code"})
+        for d in domains:
+            for p in d.get("owned_packages") or []:
+                if not any(c == p or c.startswith(p + ".") for c in classes):
+                    unresolved.append({"domain": d["key"], "value": p, "reason": "no classes in this package"})
+            for t in d.get("owned_tables") or []:
+                if t.upper() not in tables:
+                    unresolved.append({"domain": d["key"], "value": t, "reason": "no SQL uses this table"})
+        return _result(True, "", graphs[0].snap.sha, registered=len(rows), unresolved=unresolved)
+
+
+# --- keeping up with the code ---------------------------------------------------------------------------------------
+
+_syncing: set[tuple[str, str, str]] = set()
+_syncing_lock = threading.Lock()
+
+
+def sync(project: str, repo_id: str, sha: str, wait: bool = False) -> dict:
+    """Index the repository at the commit, in the background (CI doesn't wait for it): its status says when done."""
+    with session() as s:
+        if s.execute(select(Repo).where(Repo.project == project, Repo.repo_id == repo_id)).scalar() is None:
+            return _result(False, f"Unknown repository {repo_id!r}", accepted=False, repo_id=repo_id, sha=sha)
+    key = (project, repo_id, sha)
+    with _syncing_lock:
+        if key in _syncing:
+            return _result(True, "Already syncing", accepted=True, repo_id=repo_id, sha=sha)
+        _syncing.add(key)
+
+    def work():
+        try:
+            indexer.index(project, repo_id, sha)
+        except Exception:  # noqa: BLE001 - recorded on the repository (status shows it)
+            pass
+        finally:
+            with _syncing_lock:
+                _syncing.discard(key)
+
+    if wait:
+        work()
+    else:
+        threading.Thread(target=work, name=f"sync-{repo_id}", daemon=True).start()
+    return _result(True, "", accepted=True, repo_id=repo_id, sha=sha)
+
+
+def status(project: str) -> dict:
+    with session() as s:
+        repos = [{"repo_id": r.repo_id, "role": r.role, "synced_sha": r.synced_sha, "status": r.sync_status}
+                 for r in s.execute(select(Repo).where(Repo.project == project)).scalars()]
+    return _result(bool(repos), "" if repos else "No repositories are registered for this project", repos=repos,
+                   ui_url=None)

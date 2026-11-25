@@ -1,0 +1,129 @@
+"""Indexing a repository at a commit: list its files, parse the ones no earlier commit had (by blob), record which
+files the commit has, then resolve its references into edges. The baseline index and every post-merge sync are
+the same call: a sync only parses what the merge changed."""
+
+import logging
+from pathlib import Path
+
+from sqlalchemy import delete, insert, select
+
+from codebrain import gitsrc
+from codebrain.db import Blob, Edge, Manifest, Node, Ref, Repo, Snapshot, session, utcnow
+from codebrain.parsing import language, parse
+from codebrain.resolve import resolve_snapshot
+
+log = logging.getLogger(__name__)
+
+SUFFIXES = (".java", ".xml")
+BATCH = 400  # blobs read from git at a time
+SKIP = "skip"  # a blob read and found to be nothing the graph indexes (an XML that's no mapper, ...)
+
+
+class IndexingError(RuntimeError):
+    pass
+
+
+def add_repo(project: str, repo_id: str, path: str, role: str, url: str = "") -> None:
+    if role not in ("monolith", "service"):
+        raise IndexingError("role must be monolith or service")
+    with session() as s:
+        repo = s.execute(select(Repo).where(Repo.project == project, Repo.repo_id == repo_id)).scalar()
+        if repo is None:
+            s.add(Repo(project=project, repo_id=repo_id, path=path, role=role, url=url))
+        else:
+            repo.path, repo.role, repo.url = path, role, url or repo.url
+
+
+def _indexed(s, blobs: list[str]) -> set[str]:
+    """The blobs the graph has nodes for (in chunks: Oracle takes at most 1000 values in an IN list)."""
+    out: set[str] = set()
+    for i in range(0, len(blobs), 1000):
+        out |= {b for b, lang in s.execute(select(Blob.blob_sha, Blob.lang).where(
+            Blob.blob_sha.in_(blobs[i:i + 1000]))) if lang != SKIP}
+    return out
+
+
+def _parse_new(s, repo_path: Path, files: list[tuple[str, str]]) -> int:
+    """Parse the blobs no earlier commit had; returns how many."""
+    wanted = {blob: path for path, blob in files if path.lower().endswith(SUFFIXES)}
+    known = set()
+    blobs = list(wanted)
+    for i in range(0, len(blobs), 1000):
+        known |= set(s.execute(select(Blob.blob_sha).where(Blob.blob_sha.in_(blobs[i:i + 1000]))).scalars())
+    new = [b for b in blobs if b not in known]
+    for i in range(0, len(new), BATCH):
+        contents = gitsrc.read_blobs(repo_path, new[i:i + BATCH])
+        for blob, content in contents.items():
+            path = wanted[blob]
+            lang = language(path, content[:4000])
+            if lang is None:
+                s.add(Blob(blob_sha=blob, lang=SKIP))
+                continue
+            try:
+                parsed = parse(lang, path, content)
+            except Exception as e:  # noqa: BLE001 - a file that won't parse is recorded, the rest goes on
+                log.warning("Couldn't parse %s (%s): %s", path, blob[:10], e)
+                s.add(Blob(blob_sha=blob, lang=lang, error=str(e)[:2000]))
+                continue
+            s.add(Blob(blob_sha=blob, lang=lang))
+            rows = [Node(blob_sha=blob, kind=n.kind, fqn=n.fqn, name=n.name, start_line=n.start_line,
+                         end_line=n.end_line, attrs=n.attrs) for n in parsed.nodes]
+            s.add_all(rows)
+            s.flush()
+            ids = [r.id for r in rows]
+            refs = []
+            for r in parsed.refs:
+                attrs = dict(r.attrs)
+                if "local" in attrs:  # a reference within the file: to the node it names
+                    attrs["dst"] = ids[attrs.pop("local")]
+                refs.append({"blob_sha": blob, "src_node": ids[r.src], "kind": r.kind, "target": r.target,
+                             "line": r.line, "attrs": attrs})
+            if refs:
+                s.execute(insert(Ref), refs)
+        s.flush()
+    return len(new)
+
+
+def index(project: str, repo_id: str, ref: str) -> dict:
+    """Index the repository at a commit (or a branch/tag, resolved to its commit). Returns the snapshot's stats."""
+    with session() as s:
+        repo = s.execute(select(Repo).where(Repo.project == project, Repo.repo_id == repo_id)).scalar()
+        if repo is None:
+            raise IndexingError(f"Unknown repository {repo_id!r} in project {project!r}")
+        repo_path = Path(repo.path)
+        sha = gitsrc.resolve(repo_path, ref)
+        snap = s.execute(select(Snapshot).where(Snapshot.repo_pk == repo.id, Snapshot.sha == sha)).scalar()
+        if snap is not None and snap.status == "ready":
+            repo.synced_sha, repo.sync_status, repo.sync_error = sha, "synced", None
+            return {"sha": sha, **(snap.stats or {}), "reused": True}
+        if snap is None:
+            snap = Snapshot(repo_pk=repo.id, sha=sha)
+            s.add(snap)
+        snap.status, snap.error, snap.started_at, snap.finished_at = "indexing", None, utcnow(), None
+        repo.sync_status = "syncing"
+        s.flush()
+        snap_id, repo_pk = snap.id, repo.id
+    try:
+        with session() as s:
+            files = gitsrc.files(repo_path, sha)
+            parsed = _parse_new(s, repo_path, files)
+            s.execute(delete(Manifest).where(Manifest.snapshot_id == snap_id))
+            indexed = _indexed(s, list({blob for _, blob in files}))
+            manifest = [{"snapshot_id": snap_id, "path": path, "blob_sha": blob} for path, blob in files
+                        if blob in indexed]
+            for i in range(0, len(manifest), 5000):
+                s.execute(insert(Manifest), manifest[i:i + 5000])
+            stats = {"files": len(manifest), "parsed": parsed, **resolve_snapshot(s, snap_id)}
+            snap = s.get(Snapshot, snap_id)
+            snap.status, snap.stats, snap.finished_at = "ready", stats, utcnow()
+            repo = s.get(Repo, repo_pk)
+            repo.synced_sha, repo.sync_status, repo.sync_error = sha, "synced", None
+        return {"sha": sha, **stats, "reused": False}
+    except Exception as e:
+        with session() as s:
+            snap = s.get(Snapshot, snap_id)
+            snap.status, snap.error, snap.finished_at = "failed", str(e)[:4000], utcnow()
+            s.execute(delete(Edge).where(Edge.snapshot_id == snap_id))
+            repo = s.get(Repo, repo_pk)
+            repo.sync_status, repo.sync_error = "failed", str(e)[:4000]
+        raise
