@@ -78,9 +78,35 @@ def _join(base: str, path: str) -> str:
     return joined
 
 
+LITERALS = {"string_literal": "String", "text_block": "String", "true": "boolean", "false": "boolean",
+            "character_literal": "char", "decimal_integer_literal": "int", "hex_integer_literal": "int",
+            "decimal_floating_point_literal": "double"}
+
+
+def _arg_types(args: Node | None, locals_: dict[str, str], fields: dict[str, str]) -> list[str | None]:
+    """What is known of each argument's type (simple name), None where unknown: a literal, a declared variable or
+    field, a `new X()`. Lets a call choose between overloads with the same number of parameters."""
+    out: list[str | None] = []
+    for a in (args.named_children if args is not None else []):
+        known = LITERALS.get(a.type)
+        if known is None and a.type == "identifier":
+            var = _text(a)
+            known = locals_.get(var) or fields.get(var)
+        elif known is None and a.type == "object_creation_expression":
+            known = _type_name(a.child_by_field_name("type"))
+        out.append(known.rsplit(".", 1)[-1] if known else None)
+    return out
+
+
+GENERATED = (b"@mbg.generated", b"MyBatis Generator", b"ibatorgenerated", b"abatorgenerated", b"@Generated",
+             b"class GeneratedCriteria")  # MyBatis Generator's / Abator's Example classes, with or without comments
+ACCESSOR = re.compile(r"(get|set|is)[A-Z]\w*")
+
+
 class _JavaFile:
     def __init__(self, path: str, content: bytes):
         self.path = path
+        self.generated = any(marker in content for marker in GENERATED)  # code a generator wrote (MyBatis, Abator)
         self.out = ParsedFile()
         self.package = ""
         self.imports: list[str] = []
@@ -130,7 +156,8 @@ class _JavaFile:
             TYPE_DECLS[decl.type], fqn, fqn.rsplit(".", 1)[-1] if not outer else f"{outer.rsplit('.', 1)[-1]}.{name}",
             decl.start_point[0] + 1, decl.end_point[0] + 1,
             {"package": self.package, "imports": self.imports, "fields": fields,
-             "annotations": [_text(a.child_by_field_name("name")) for a in annotations], "path": self.path}))
+             "annotations": [_text(a.child_by_field_name("name")) for a in annotations], "path": self.path,
+             "generated": self.generated}))
         for target in extends:
             self.out.refs.append(ParsedRef(node, "extends", target, decl.start_point[0] + 1))
         for target in implements:
@@ -160,6 +187,7 @@ class _JavaFile:
         params = decl.child_by_field_name("parameters")
         locals_: dict[str, str] = {}
         arity = 0
+        param_types: list[str] = []
         for p in (params.named_children if params is not None else []):
             if p.type in ("formal_parameter", "spread_parameter"):
                 arity += 1
@@ -170,10 +198,14 @@ class _JavaFile:
                 ptype = p.child_by_field_name("type") or next((c for c in p.named_children if c.type.endswith(
                     "type") or c.type == "type_identifier"), None)
                 locals_[_text(pname)] = _type_name(ptype)
+                param_types.append(_type_name(ptype).rsplit(".", 1)[-1])
         short = cls.rsplit(".", 1)[-1]
         node = self.out.add(ParsedNode("method", f"{cls}#{name}/{arity}", f"{short}.{name}",
                                        decl.start_point[0] + 1, decl.end_point[0] + 1,
-                                       {"class": cls, "method": name, "arity": arity, "path": self.path}))
+                                       {"class": cls, "method": name, "arity": arity, "params": param_types,
+                                        "returns": _type_name(decl.child_by_field_name("type")) or None,
+                                        "path": self.path, "generated": self.generated,
+                                        "accessor": self._accessor(name, decl)}))
         modifiers = next((c for c in decl.children if c.type == "modifiers"), None)
         for a in _annotations(modifiers):
             mapped = _mapping(a)
@@ -192,6 +224,12 @@ class _JavaFile:
         if body is not None:
             self._calls(body, node, locals_, fields)
 
+    @staticmethod
+    def _accessor(name: str, decl: Node) -> bool:
+        """A getter or setter: get/set/is with at most one statement."""
+        body = decl.child_by_field_name("body")
+        return bool(ACCESSOR.fullmatch(name)) and body is not None and len(body.named_children) <= 1
+
     def _calls(self, body: Node, src: int, locals_: dict[str, str], fields: dict[str, str]) -> None:
         stack = [body]
         while stack:
@@ -207,41 +245,59 @@ class _JavaFile:
                 args = n.child_by_field_name("arguments")
                 self.out.refs.append(ParsedRef(src, "call", "<init>", n.start_point[0] + 1,
                                                {"recv": "type", "recv_type": created,
-                                                "arity": len(args.named_children) if args is not None else 0}))
+                                                "arity": len(args.named_children) if args is not None else 0,
+                                                "args": _arg_types(args, locals_, fields)}))
             stack.extend(reversed(n.named_children))
+
+    def _receiver(self, obj: Node | None, locals_: dict[str, str], fields: dict[str, str], depth: int = 0) -> dict:
+        """What is known of the object a method is called on: itself, its superclass, a declared type, or another
+        call whose return type it is (a.getB().getC(), example.createCriteria().andIdIn(ids))."""
+        while obj is not None and obj.type == "parenthesized_expression" and obj.named_children:
+            obj = obj.named_children[0]
+        if obj is None or obj.type == "this":
+            return {"recv": "self"}
+        if obj.type == "super":
+            return {"recv": "super"}
+        if obj.type == "identifier":
+            var = _text(obj)
+            if var in locals_:
+                return {"recv": "type", "recv_type": locals_[var]}
+            if var in fields:
+                return {"recv": "type", "recv_type": fields[var]}
+            if var[:1].isupper():  # a static call: Util.ok()
+                return {"recv": "type", "recv_type": var}
+            return {"recv": "unknown"}
+        if obj.type == "field_access" and _text(obj.child_by_field_name("object")) == "this":
+            field = _text(obj.child_by_field_name("field"))
+            return {"recv": "type", "recv_type": fields[field]} if field in fields else {"recv": "unknown"}
+        if obj.type in ("scoped_identifier", "field_access") and _text(obj)[:1].islower() and \
+                _text(obj).split(".")[-1][:1].isupper():  # com.acme.Util.ok()
+            return {"recv": "type", "recv_type": _text(obj)}
+        if obj.type in ("object_creation_expression", "cast_expression"):  # new X().foo(), ((X) y).foo()
+            return {"recv": "type", "recv_type": _type_name(obj.child_by_field_name("type"))}
+        if obj.type == "method_invocation" and depth < 6:
+            args = obj.child_by_field_name("arguments")
+            inner = {"name": _text(obj.child_by_field_name("name")),
+                     "arity": len(args.named_children) if args is not None else 0,
+                     "args": _arg_types(args, locals_, fields),
+                     **self._receiver(obj.child_by_field_name("object"), locals_, fields, depth + 1)}
+            return {"recv": "call", "inner": inner}
+        return {"recv": "unknown"}
 
     def _call(self, n: Node, src: int, locals_: dict[str, str], fields: dict[str, str]) -> None:
         name = _text(n.child_by_field_name("name"))
-        obj = n.child_by_field_name("object")
         args = n.child_by_field_name("arguments")
         arity = len(args.named_children) if args is not None else 0
         line = n.start_point[0] + 1
-        attrs: dict = {"arity": arity}
-        if obj is None or obj.type == "this":
-            attrs["recv"] = "self"
-        elif obj.type == "super":
-            attrs["recv"] = "super"
-        elif obj.type == "identifier":
-            var = _text(obj)
-            if var in locals_:
-                attrs.update(recv="type", recv_type=locals_[var])
-            elif var in fields:
-                attrs.update(recv="type", recv_type=fields[var])
-            elif var[:1].isupper():  # a static call: Util.ok()
-                attrs.update(recv="type", recv_type=var)
-            else:
-                attrs["recv"] = "unknown"
-        elif obj.type == "field_access" and _text(obj.child_by_field_name("object")) == "this":
-            field = _text(obj.child_by_field_name("field"))
-            attrs.update(recv="type", recv_type=fields[field]) if field in fields else attrs.update(recv="unknown")
-        elif obj.type in ("scoped_identifier", "field_access") and _text(obj)[:1].islower() and \
-                _text(obj).split(".")[-1][:1].isupper():  # com.acme.Util.ok()
-            attrs.update(recv="type", recv_type=_text(obj))
-        else:
-            attrs["recv"] = "unknown"
+        attrs: dict = {"arity": arity, "args": _arg_types(args, locals_, fields),
+                       **self._receiver(n.child_by_field_name("object"), locals_, fields)}
         if name in SQL_BY_ID and args is not None and args.named_children \
                 and args.named_children[0].type == "string_literal":
             self.out.refs.append(ParsedRef(src, "sql_call", _text(args.named_children[0])[1:-1], line, attrs))
+            return
+        if name in ("getMethod", "getDeclaredMethod") and args is not None and args.named_children \
+                and args.named_children[0].type == "string_literal":  # a method looked up by its name
+            self.out.refs.append(ParsedRef(src, "reflect", _text(args.named_children[0])[1:-1], line))
             return
         self.out.refs.append(ParsedRef(src, "call", name, line, attrs))
 

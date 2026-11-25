@@ -3,6 +3,10 @@ its source node by its position in the nodes list. Which parser reads a file dep
 
 from dataclasses import dataclass, field
 
+# Raised whenever a parser changes what it extracts: files parsed by an older version are parsed again on the next
+# index or sync, so improvements reach the graph without a rebuild.
+PARSER_VERSION = "5"
+
 
 @dataclass
 class ParsedNode:

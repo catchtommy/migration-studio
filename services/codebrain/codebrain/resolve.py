@@ -45,6 +45,12 @@ class _Snapshot:
                 self.sql_by_id[n.attrs["id"]].append(nid)
             elif n.kind == "module":
                 self.modules[n.fqn] = nid
+        # method -> names of methods it looks up by reflection (getMethod("insertList")): what an object passed to
+        # it runs, as far as the arguments' types tell
+        self.reflects: dict[int, set[str]] = defaultdict(set)
+        for ref in self.refs:
+            if ref.kind == "reflect":
+                self.reflects[ref.src_node].add(ref.target)
         self.supers: dict[str, list[str]] = defaultdict(list)  # class -> classes it extends / implements
         self.implementors: dict[str, list[str]] = defaultdict(list)
         self.edges: dict[tuple[int, int, str], dict] = {}
@@ -94,13 +100,57 @@ class _Snapshot:
                 todo += self.supers.get(c, [])
         return out
 
-    def method(self, cls: str, name: str, arity: int) -> list[int]:
+    def method(self, cls: str, name: str, arity: int, args: list | None = None) -> list[int]:
+        """The method a call reaches in the class or the nearest ancestor that has one by that name: the overload
+        with as many parameters, and among several such, the one whose parameter types fit the known arguments."""
         for c in self.lineage(cls):
             found = self.methods.get(c, {}).get(name)
             if found:
                 exact = [nid for a, nid in found if a == arity]
+                if len(exact) > 1 and args and any(args):
+                    fitting = [nid for nid in exact if self._fits(nid, args)]
+                    exact = fitting or exact
                 return exact or [nid for _, nid in found]
         return []
+
+    def _fits(self, method: int, args: list) -> bool:
+        params = (self.nodes[method].attrs or {}).get("params") or []
+        numeric = {"int", "long", "short", "byte", "double", "float", "Integer", "Long", "Double", "BigDecimal"}
+        for arg, param in zip(args, params):
+            if arg is None or param in ("Object", arg) or (arg in numeric and param in numeric):
+                continue
+            if arg == "boolean" and param == "Boolean" or arg == "char" and param == "Character":
+                continue
+            if arg in self.by_simple and param in {p.rsplit(".", 1)[-1] for c in self.by_simple[arg]
+                                                   for p in self.lineage(c)}:
+                continue  # a subclass or implementation of the parameter's type
+            return False
+        return True
+
+    def receiver(self, attrs: dict, cls: str | None, depth: int = 0) -> tuple[str | None, str]:
+        """The class a call's receiver is, and how sure that is: a declared type, or the return type of the call
+        it is made on (resolved the same way, inner call first)."""
+        recv = attrs.get("recv")
+        if recv == "type":
+            return self.type(attrs.get("recv_type", ""), cls)
+        if recv == "self":
+            return cls, "high"
+        if recv == "super" and cls:
+            return next(iter(self.supers.get(cls, [])), None), "high"
+        if recv == "call" and depth < 6:
+            inner = attrs["inner"]
+            start, sure = self.receiver(inner, cls, depth + 1)
+            if start is None:
+                return None, sure
+            methods = self.method(start, inner["name"], inner.get("arity", 0), inner.get("args"))
+            returns = {((self.nodes[m].attrs or {}).get("returns"), self.nodes[m].attrs["class"]) for m in methods}
+            returns.discard((None, None))
+            if not returns:
+                return None, sure
+            ret, owner = next(iter(returns))
+            target, sure2 = self.type(ret or "", owner)
+            return target, "low" if "low" in (sure, sure2) or len(returns) > 1 else "high"
+        return None, "high"
 
     def global_node(self, kind: str, fqn: str) -> int:
         """A table or library: named by what uses it, shared by every commit."""
@@ -153,19 +203,22 @@ class _Snapshot:
         sure = "high"
         if recv in ("self", "super") and cls:
             start = cls if recv == "self" else next(iter(self.supers.get(cls, [])), None)
-            found = self.method(start, name, arity) if start else []
-        elif recv == "type":
-            target, sure = self.type(attrs.get("recv_type", ""), cls)
+            found = self.method(start, name, arity, attrs.get("args")) if start else []
+        elif recv in ("type", "call"):
+            target, sure = self.receiver(attrs, cls)
             if target is None:
                 return  # a library's type (String, List, a framework class): not in the graph
             sql = self.sql.get(f"{target}.{name}")
             if sql is not None:  # a MyBatis mapper interface: the method runs the statement of the same id
                 self.edge(ref.src_node, sql, "executes", ref.line, sure)
-            found = self.method(target, name, arity)
+            found = self.method(target, name, arity, attrs.get("args"))
+            if not found and name == "<init>":  # no constructor written: it creates an instance of the class
+                self.edge(ref.src_node, self.classes[target], "instantiates", ref.line, sure)
+                return
             if self.kind_of.get(target) == "interface":
                 impls = self.implementors.get(target, [])
                 for impl in impls:
-                    for nid in self.method(impl, name, arity):
+                    for nid in self.method(impl, name, arity, attrs.get("args")):
                         self.edge(ref.src_node, nid, "calls", ref.line, sure if len(impls) == 1 else "low")
         else:  # receiver unknown: a method name found in one class only
             candidates = {self.nodes[nid].attrs["class"]: nid for nid in self.methods_by_name.get(name, [])}
@@ -175,6 +228,22 @@ class _Snapshot:
             self.unresolved += 1
         for nid in found:
             self.edge(ref.src_node, nid, "calls", ref.line, sure if len(found) == 1 else "low")
+            if nid in self.reflects:
+                self._reflected(ref, nid, cls)
+
+    def _reflected(self, ref: Ref, callee: int, cls: str | None) -> None:
+        """A call passing objects to a method that runs a method of theirs by name: the caller reaches that method
+        of each argument whose type has it (low confidence: it depends on what the callee does at run time)."""
+        for arg in (ref.attrs or {}).get("args") or []:
+            target, _ = self.type(arg or "", cls)
+            if target is None:
+                continue
+            for name in self.reflects[callee]:
+                for nid in self.method(target, name, 1):
+                    self.edge(ref.src_node, nid, "calls", ref.line, "low")
+                sql = self.sql.get(f"{target}.{name}")
+                if sql is not None:
+                    self.edge(ref.src_node, sql, "executes", ref.line, "low")
 
     def _sql_call(self, ref: Ref) -> None:
         nid = self.sql.get(ref.target)

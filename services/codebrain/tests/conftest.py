@@ -1,6 +1,7 @@
 """A small legacy monolith in a git repository: Spring MVC and Struts entry points, a service behind an interface,
 MyBatis and iBatis SQL, callers outside the feature, and a shared utility they all use."""
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -198,9 +199,15 @@ def commit(repo: Path, files: dict[str, str], message: str) -> str:
 
 @pytest.fixture(autouse=True)
 def database(tmp_path, monkeypatch):
-    monkeypatch.setenv("CODEBRAIN_DATABASE_URL", f"sqlite:///{tmp_path / 'cb.db'}")
+    """A SQLite file per test; or, with CODEBRAIN_TEST_DATABASE_URL (a PostgreSQL or Oracle schema of its own),
+    that database with its tables emptied for each test."""
+    url = os.environ.get("CODEBRAIN_TEST_DATABASE_URL")
+    monkeypatch.setenv("CODEBRAIN_DATABASE_URL", url or f"sqlite:///{tmp_path / 'cb.db'}")
     monkeypatch.delenv("CODEBRAIN_TOKEN", raising=False)
     db.reset()
+    if url:
+        db.Base.metadata.drop_all(db.engine())
+        db.reset()
     yield
     db.reset()
 

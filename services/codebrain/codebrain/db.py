@@ -78,6 +78,7 @@ class Blob(Base):
 
     blob_sha: Mapped[str] = mapped_column(String(64), primary_key=True)
     lang: Mapped[str] = mapped_column(String(16))  # java | mybatis | ibatis | struts | maven
+    parser: Mapped[str] = mapped_column(String(16), default="")  # parsing.PARSER_VERSION that parsed it
     error: Mapped[str | None] = mapped_column(Text)  # why it couldn't be parsed
 
 
@@ -129,7 +130,7 @@ class Edge(Base):
     snapshot_id: Mapped[int] = mapped_column(Integer)
     src: Mapped[int] = mapped_column(Integer)
     dst: Mapped[int] = mapped_column(Integer)
-    # calls | routes_to | executes | reads | writes | extends | implements | injects | depends_on
+    # calls | routes_to | executes | reads | writes | extends | implements | injects | instantiates | depends_on
     kind: Mapped[str] = mapped_column(String(16))
     line: Mapped[int | None] = mapped_column(Integer)
     confidence: Mapped[str] = mapped_column(String(8), default="high")  # high | low

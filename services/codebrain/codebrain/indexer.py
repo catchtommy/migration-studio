@@ -9,7 +9,7 @@ from sqlalchemy import delete, insert, select
 
 from codebrain import gitsrc
 from codebrain.db import Blob, Edge, Manifest, Node, Ref, Repo, Snapshot, session, utcnow
-from codebrain.parsing import language, parse
+from codebrain.parsing import PARSER_VERSION, language, parse
 from codebrain.resolve import resolve_snapshot
 
 log = logging.getLogger(__name__)
@@ -46,10 +46,16 @@ def _indexed(s, blobs: list[str]) -> set[str]:
 def _parse_new(s, repo_path: Path, files: list[tuple[str, str]]) -> int:
     """Parse the blobs no earlier commit had; returns how many."""
     wanted = {blob: path for path, blob in files if path.lower().endswith(SUFFIXES)}
-    known = set()
+    known, stale = set(), []
     blobs = list(wanted)
     for i in range(0, len(blobs), 1000):
-        known |= set(s.execute(select(Blob.blob_sha).where(Blob.blob_sha.in_(blobs[i:i + 1000]))).scalars())
+        for blob, version in s.execute(select(Blob.blob_sha, Blob.parser).where(Blob.blob_sha.in_(blobs[i:i + 1000]))):
+            (known.add if version == PARSER_VERSION else stale.append)(blob)
+    for i in range(0, len(stale), 1000):  # parsed by an older parser: parsed again below
+        chunk = stale[i:i + 1000]
+        s.execute(delete(Ref).where(Ref.blob_sha.in_(chunk)))
+        s.execute(delete(Node).where(Node.blob_sha.in_(chunk)))
+        s.execute(delete(Blob).where(Blob.blob_sha.in_(chunk)))
     new = [b for b in blobs if b not in known]
     for i in range(0, len(new), BATCH):
         contents = gitsrc.read_blobs(repo_path, new[i:i + BATCH])
@@ -57,15 +63,15 @@ def _parse_new(s, repo_path: Path, files: list[tuple[str, str]]) -> int:
             path = wanted[blob]
             lang = language(path, content[:4000])
             if lang is None:
-                s.add(Blob(blob_sha=blob, lang=SKIP))
+                s.add(Blob(blob_sha=blob, lang=SKIP, parser=PARSER_VERSION))
                 continue
             try:
                 parsed = parse(lang, path, content)
             except Exception as e:  # noqa: BLE001 - a file that won't parse is recorded, the rest goes on
                 log.warning("Couldn't parse %s (%s): %s", path, blob[:10], e)
-                s.add(Blob(blob_sha=blob, lang=lang, error=str(e)[:2000]))
+                s.add(Blob(blob_sha=blob, lang=lang, error=str(e)[:2000], parser=PARSER_VERSION))
                 continue
-            s.add(Blob(blob_sha=blob, lang=lang))
+            s.add(Blob(blob_sha=blob, lang=lang, parser=PARSER_VERSION))
             rows = [Node(blob_sha=blob, kind=n.kind, fqn=n.fqn, name=n.name, start_line=n.start_line,
                          end_line=n.end_line, attrs=n.attrs) for n in parsed.nodes]
             s.add_all(rows)

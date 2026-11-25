@@ -88,8 +88,8 @@ def test_a_features_code_from_its_entry_point_to_the_tables(monolith):
 
 def test_every_way_the_studio_names_an_entry_point(monolith):
     _index(monolith)
-    for value, first in (("LoanController.create", "LoanController.create"),
-                         ("com.acme.loan.web.LoanController.create", "LoanController.create"),
+    for value, first in (("LoanController.create", "POST /loan/create.do"),  # with the URL routed to it
+                         ("com.acme.loan.web.LoanController.create", "POST /loan/create.do"),
                          ("LoanMapper.xml#insertLoan", "LoanMapper.xml#insertLoan"),
                          ("/loan/view.do", "/loan/view.do"), ("/loan/view", "/loan/view.do"),
                          ("POST /loan/create.do", "POST /loan/create.do"),
@@ -201,3 +201,142 @@ public class LoanApi {
     assert "LoanServiceImpl.create" in {f["name"] for f in pack["facts"]}
     assert "BatchJob.run" in {f["name"] for f in pack["facts"]}
     assert len(pack["target_apis"]) == 2
+
+
+def test_overloads_constructors_and_parser_upgrades(tmp_path, monkeypatch):
+    from conftest import git
+    repo = tmp_path / "app"
+    repo.mkdir()
+    git(repo, "init", "-q")
+    sha = commit(repo, {"src/com/x/Result.java": """package com.x;
+
+public class Result {
+    public static Result failed(String message) { return null; }
+    public static Result failed(Code code) { return null; }
+}
+""", "src/com/x/Code.java": "package com.x;\n\npublic class Code { }\n",
+        "src/com/x/Dto.java": "package com.x;\n\npublic class Dto { }\n",
+        "src/com/x/Api.java": """package com.x;
+
+public class Api {
+    private Code code;
+
+    public Result a() { return Result.failed("no"); }
+    public Result b() { return Result.failed(code); }
+    public Result c() { new Dto(); return Result.failed(new Code()); }
+}
+"""}, "overloads")
+    indexer.add_repo(P, "app", str(repo), "monolith")
+    indexer.index(P, "app", sha)
+    edges = _edges()
+    with session() as s:
+        lines = {n.id: n.start_line for n in s.execute(select(Node).where(Node.name == "Result.failed")).scalars()}
+    assert sorted(lines.values()) == [4, 5]
+    calls = {(a, b, c) for a, b, k, c in edges if k == "calls" and b == "Result.failed"}
+    assert calls == {("Api.a", "Result.failed", "high"), ("Api.b", "Result.failed", "high"),
+                     ("Api.c", "Result.failed", "high")}  # one overload each, not both
+    with session() as s:
+        dst = {names: e.dst for names, e in (((s.get(Node, e.src).name, s.get(Node, e.dst).name), e)
+                                              for e in s.execute(select(Edge)).scalars())}
+    assert lines[dst[("Api.a", "Result.failed")]] == 4 and lines[dst[("Api.b", "Result.failed")]] == 5
+    assert lines[dst[("Api.c", "Result.failed")]] == 5
+    assert ("Api.c", "Dto", "instantiates", "high") in edges
+
+    # a newer parser parses every file again on the next index
+    from codebrain import parsing
+    monkeypatch.setattr(parsing, "PARSER_VERSION", "test-next")
+    monkeypatch.setattr(indexer, "PARSER_VERSION", "test-next")
+    sha2 = commit(repo, {"README.md": "x\n"}, "docs only")
+    assert indexer.index(P, "app", sha2)["parsed"] == 4
+    assert indexer.index(P, "app", sha2)["reused"] is True
+
+
+def test_chained_calls_follow_return_types(tmp_path):
+    from conftest import git
+    repo = tmp_path / "app"
+    repo.mkdir()
+    git(repo, "init", "-q")
+    sha = commit(repo, {"src/com/x/Example.java": """package com.x;
+
+public class Example {
+    public Criteria createCriteria() { return new Criteria(); }
+
+    public static class Criteria {
+        public Criteria andIdIn(java.util.List<Long> ids) { return this; }
+    }
+}
+""", "src/com/x/Order.java": """package com.x;
+
+public class Order {
+    public Example example() { return null; }
+}
+""", "src/com/x/Service.java": """package com.x;
+
+public class Service {
+    public void run(Order order) {
+        Example example = new Example();
+        example.createCriteria().andIdIn(null);
+        order.example().createCriteria();
+        ((Order) null).example();
+        new Example().createCriteria();
+    }
+}
+"""}, "chains")
+    indexer.add_repo(P, "app", str(repo), "monolith")
+    indexer.index(P, "app", sha)
+    calls = {(a, b) for a, b, k, c in _edges() if k == "calls" and c == "high"}
+    assert {("Service.run", "Example.createCriteria"), ("Service.run", "Criteria.andIdIn"),
+            ("Service.run", "Order.example")} <= calls
+
+
+def test_reflection_links_and_incidental_code_left_out_of_facts(tmp_path):
+    from conftest import git
+    repo = tmp_path / "app"
+    repo.mkdir()
+    git(repo, "init", "-q")
+    sha = commit(repo, {"src/com/x/PriceDao.java": """package com.x;
+
+public interface PriceDao {
+    int insertList(java.util.List list);
+}
+""", "src/main/resources/PriceDao.xml": """<mapper namespace="com.x.PriceDao">
+  <insert id="insertList">INSERT INTO PRICE (ID) VALUES (1)</insert>
+</mapper>
+""", "src/com/x/Product.java": """package com.x;
+
+/** @mbg.generated */
+public class Product {
+    private Long id;
+    public Long getId() { return id; }
+    public void setId(Long id) { this.id = id; }
+}
+""", "src/com/x/ProductService.java": """package com.x;
+
+public class ProductService {
+    private PriceDao priceDao;
+
+    public void create(Product p) {
+        p.setId(null);
+        relate(priceDao, null);
+    }
+
+    private void relate(Object dao, java.util.List list) {
+        try {
+            dao.getClass().getMethod("insertList", java.util.List.class).invoke(dao, list);
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
+    }
+}
+"""}, "reflection")
+    indexer.add_repo(P, "app", str(repo), "monolith")
+    indexer.index(P, "app", sha)
+    edges = _edges()
+    assert ("ProductService.create", "PriceDao.insertList", "calls", "low") in edges
+    assert ("ProductService.create", "PriceDao.xml#insertList", "executes", "low") in edges
+    _anchor(["ProductService.create"])
+    pack = query.feature_context(P, "loan", "create-loan")
+    names = {f["name"]: f["confidence"] for f in pack["facts"]}
+    assert names["PriceDao.xml#insertList"] == "low" and "PRICE" in names
+    assert "Product.setId" not in names  # a setter of a generated class: left out, counted
+    assert pack["message"] == "1 getters, setters and generated helpers on the path were left out"

@@ -13,10 +13,11 @@ from codebrain.db import Anchor, Edge, Manifest, Node, Repo, Snapshot, session
 
 PROVIDER = "local"
 FORWARD = ("routes_to", "calls", "executes", "reads", "writes")
-CALLED_BY = ("calls", "routes_to", "executes", "injects")
+CALLED_BY = ("calls", "routes_to", "executes", "injects", "instantiates")
 MAX_DEPTH = 8
 MAX_NODES = 400
 MAX_CALLERS = 200
+WIDELY_USED = 10  # code called from this many classes or more outside a feature is a hotspot, not a caller
 CHUNK = 900  # values per IN list (Oracle takes 1000)
 ORDER = {"endpoint": 0, "class": 1, "interface": 1, "method": 2, "sql": 3, "table": 4}
 
@@ -176,6 +177,27 @@ def _summaries(nodes: dict[int, Node], edges: list[Edge], starts: set[int]) -> d
     return out
 
 
+def _owner(n: Node) -> str:
+    return (n.attrs or {}).get("class") or n.fqn
+
+
+def _entry(g: "_Graph", starts: list[Node]) -> list[Node]:
+    """The entry points with the endpoints that route to them: a feature named by its controller method also
+    owns its URL."""
+    routes = g.edges([n.id for n in starts if n.kind == "method"], ("routes_to",), reverse=True)
+    known = {n.id for n in starts}
+    return starts + [n for n in g.by_id({e.src for e in routes} - known).values()]
+
+
+def _incidental(n: Node, runs_sql: bool) -> bool:
+    """On the path but not worth an agent's attention: getters and setters, and code a generator wrote (MyBatis
+    Example and Criteria classes) unless it runs SQL. They stay in the graph and are walked through."""
+    attrs = n.attrs or {}
+    if n.kind != "method":
+        return False
+    return bool(attrs.get("accessor")) or (bool(attrs.get("generated")) and not runs_sql)
+
+
 def feature_context(project: str, domain: str, key: str, sha: str | None = None) -> dict:
     with session() as s:
         feature = {"domain": domain, "key": key}
@@ -186,7 +208,7 @@ def feature_context(project: str, domain: str, key: str, sha: str | None = None)
         if not values:
             return _result(False, f"No entry points are registered for {domain}/{key}", graphs[0].snap.sha,
                            feature=feature, facts=[])
-        facts, missing = [], []
+        facts, missing, left_out = [], [], 0
         for g in graphs:
             starts = []
             for v in values:
@@ -196,11 +218,18 @@ def feature_context(project: str, domain: str, key: str, sha: str | None = None)
                     missing.append(v)
             if not starts:
                 continue
+            starts = _entry(g, starts)
             nodes, depth, sure, edges = _slice(g, starts)
             summary = _summaries(nodes, edges, {n.id for n in starts})
+            runs_sql = {e.src for e in edges if e.kind == "executes"}
             for nid in sorted(nodes, key=lambda i: (depth[i], ORDER.get(nodes[i].kind, 9), nodes[i].name)):
+                if _incidental(nodes[nid], nid in runs_sql) and nid not in {n.id for n in starts}:
+                    left_out += 1
+                    continue
                 facts.append(_fact(g, nodes[nid], sure[nid], summary.get(nid, "")))
         messages = [note] if note else []
+        if left_out:
+            messages.append(f"{left_out} getters, setters and generated helpers on the path were left out")
         if missing:
             messages.append("Entry points not found in the code: " + ", ".join(sorted(set(missing))))
         return _result(bool(facts), "; ".join(messages) or "", graphs[0].snap.sha, feature=feature, facts=facts)
@@ -226,7 +255,7 @@ def impact(project: str, feature: dict | None = None, files: list[dict] | None =
                     starts += list(s.execute(select(Node).where(Node.blob_sha.in_(blobs))).scalars())
             if not starts:
                 continue
-            nodes, _, _, edges = _slice(g, starts)
+            nodes, _, _, edges = _slice(g, _entry(g, starts))
             code = {nid for nid, n in nodes.items() if n.kind != "table"}
             inside_total += len(code)
             for path in sorted({g.path(n.blob_sha) for nid, n in nodes.items() if nid in code} - {None}):
@@ -234,23 +263,30 @@ def impact(project: str, feature: dict | None = None, files: list[dict] | None =
             incoming = [e for e in g.edges(code, CALLED_BY, reverse=True) if e.src not in nodes]
             sources = g.by_id({e.src for e in incoming})
             outside_total += len({e.src for e in incoming})
-            fan_in: dict[int, set] = defaultdict(set)
+            fan_in: dict[int, set] = defaultdict(set)  # slice node -> classes outside the feature that use it
+            class_fan_in: dict[str, set] = defaultdict(set)  # the same per class (overloads together)
+            for e in incoming:
+                if e.src in sources:
+                    who = (sources[e.src].attrs or {}).get("class", sources[e.src].fqn)
+                    fan_in[e.dst].add(who)
+                    class_fan_in[_owner(nodes[e.dst])].add(who)
+            # Callers of the feature's own code. Code much of the system uses (CommonResult.success, a Util) is a
+            # hotspot, listed below, not a reason to list its every caller; nor are getters, setters and generated
+            # helpers on the path.
+            own = [e for e in incoming if e.src in sources and len(class_fan_in[_owner(nodes[e.dst])]) < WIDELY_USED
+                   and not _incidental(nodes[e.dst], False) and not (sources[e.src].attrs or {}).get("generated")]
             reaches: dict[int, dict[str, list[str]]] = defaultdict(lambda: defaultdict(list))
             sure: dict[int, str] = {}
-            for e in incoming:
-                src = sources.get(e.src)
-                if src is None:
-                    continue
-                fan_in[e.dst].add((src.attrs or {}).get("class", src.fqn))
-                reaches[src.id][e.kind.replace("_", " ")].append(nodes[e.dst].name)
-                sure[src.id] = "high" if e.confidence == "high" or sure.get(src.id) == "high" else "low"
+            for e in own:
+                reaches[e.src][e.kind.replace("_", " ")].append(nodes[e.dst].name)
+                sure[e.src] = "high" if e.confidence == "high" or sure.get(e.src) == "high" else "low"
             for src_id, how in list(reaches.items())[:MAX_CALLERS]:
                 summary = "; ".join(f"{kind} {', '.join(sorted(set(names)))}" for kind, names in how.items())
                 callers.append(_fact(g, sources[src_id], sure[src_id], summary, kind="caller"))
-            for path in sorted({g.path(sources[e.src].blob_sha) for e in incoming if e.src in sources} - {None}):
+            for path in sorted({g.path(sources[e.src].blob_sha) for e in own} - {None}):
                 out_files.append({"repo": g.repo.repo_id, "path": path, "reason": "calls the feature's code"})
             for nid, who in sorted(fan_in.items(), key=lambda kv: -len(kv[1]))[:15]:
-                if len(who) >= 3:
+                if len(who) >= 3 and not _incidental(nodes[nid], False):
                     hotspots.append({"repo": g.repo.repo_id, "path": g.path(nodes[nid].blob_sha) or nodes[nid].name,
                                      "reason": f"{nodes[nid].name}: {len(who)} callers outside the feature"})
             for nid, n in nodes.items():  # tables the rest of the code uses too
