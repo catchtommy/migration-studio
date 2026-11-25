@@ -141,6 +141,10 @@ class RunDetail(RunOut):
     # The run's workflow has changed since it started: what updating its upcoming steps would do (run_workflow.plan)
     workflow_update: dict | None = None
     stopping: bool = False  # an admin asked the working run to stop: its agent ends at its next turn
+    # Where it executes (app/runqueue.py): "api", "queued" (waiting for an agent worker), "worker:<id>"; None before
+    executor: str | None = None
+    # Its job for the agent workers, while one is open: {"status": queued|claimed, "position" (1 = next), "worker"}
+    queue: dict | None = None
     # top down: agent steps that can't be re-run yet (an earlier step failed or was rolled back), with the reason
     rerun_blocked: dict[str, str] = {}
     # At a gate and once done: the functional specification's coverage (app/functional_spec.py report), report only

@@ -14,19 +14,18 @@ import threading
 from datetime import UTC, datetime
 from pathlib import Path
 
-from app import git_auth, settings_store
+from app import file_lock, git_auth, settings_store
 from app.config import settings
 from app.tools import git_ops
 
-_locks: dict[str, threading.Lock] = {}
 _locks_guard = threading.Lock()
 _fetching: set[str] = set()  # mirror paths being fetched
 _errors: dict[str, str] = {}  # the last fetch's error per mirror path, until a fetch succeeds
 
 
-def _lock(path: Path) -> threading.Lock:
-    with _locks_guard:
-        return _locks.setdefault(str(path), threading.Lock())
+def _lock(path: Path):
+    """One fetch or clone of a mirror at a time, across the API and the agent workers (app/file_lock.py)."""
+    return file_lock.locked(path)
 
 
 def project_repository(project: str) -> str:

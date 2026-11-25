@@ -71,6 +71,11 @@ class Run(Base):
     # When someone chose to keep what the run's steps produced although their agents changed since: changes up to then
     # are not offered again (the upcoming steps use the current agents anyway).
     agents_kept_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    # Where it executes or last executed (app/runqueue): "api", "queued" (waiting for an agent worker) or
+    # "worker:<id>". None: before runs were queued.
+    executor: Mapped[str | None] = mapped_column(String(128))
+    # Why it is being stopped (an admin, a change asked for): seen by its agent wherever it executes. None: it isn't.
+    stop_reason: Mapped[str | None] = mapped_column(String(500))
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, onupdate=utcnow)
 
@@ -84,6 +89,29 @@ class Run(Base):
     def stage_defs(self) -> list[dict]:
         """The run's workflow; runs from before workflows were editable used the standard one."""
         return self.workflow_stages or STANDARD.to_dicts()
+
+
+class RunJob(Base):
+    """Work queued for agent workers (app/runqueue): continue a run's graph from its checkpoint, with how to continue
+    it. A run has at most one queued or claimed job."""
+
+    __tablename__ = "run_jobs"
+    __table_args__ = (Index("ix_run_jobs_status_available", "status", "available_at"),)
+
+    id: Mapped[int] = mapped_column(Integer, Identity(), primary_key=True)
+    run_id: Mapped[str] = mapped_column(String(36), index=True)
+    project: Mapped[str] = mapped_column(String(64))
+    user_id: Mapped[int | None] = mapped_column(Integer)  # whose runs it counts against (run_cap_per_user)
+    # {"resume": decision | None, "initial": bool, "prepare": [{"op": ...}]} (app/runqueue Job)
+    payload: Mapped[dict] = mapped_column(JSONText)
+    status: Mapped[str] = mapped_column(String(16), default="queued")  # queued | claimed | done | failed
+    available_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    worker_id: Mapped[str | None] = mapped_column(String(128))
+    lease_expires_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    error: Mapped[str | None] = mapped_column(LongText)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
 
 
 class StageExecution(Base):

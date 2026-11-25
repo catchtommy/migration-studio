@@ -253,6 +253,13 @@ export interface AgentInputs {
   base_branch?: string; // and from which branch ("" the repository's default)
 }
 
+export interface RunQueueState {
+  status: "queued" | "claimed";
+  position: number | null;
+  worker: string | null;
+  attempts: number;
+}
+
 export interface RunDetail extends Run {
   workspace: string | null;
   inputs: (AgentInputs & { from_scratch?: boolean }) | null; // from_scratch: a feature listing ignoring the current list
@@ -266,6 +273,10 @@ export interface RunDetail extends Run {
   monolith_behind: number | null; // commits the base branch has gained since (as last fetched), docs folder aside
   workflow_update: WorkflowUpdate | null; // the run's workflow changed since it started: what updating it would do
   stopping?: boolean; // an admin asked the working run to stop: its agent ends at its next step
+  // Where it executes (STUDIO_RUN_MODE=db): "api", "queued" (waiting for an agent worker) or "worker:<id>"
+  executor?: string | null;
+  // Its job for the agent workers while one is open: position 1 = next to be taken
+  queue?: RunQueueState | null;
   rerun_blocked?: Record<string, string>; // top down: steps that can't be re-run yet, with the reason (an earlier step failed)
   functional_coverage?: FunctionalCoverage | null; // at a gate and once done: the functional specification's coverage
   // a change to an approved step asked for while the run works: applied when the working step stops

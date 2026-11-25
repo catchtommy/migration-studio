@@ -1,4 +1,11 @@
-"""Drives each run's graph on a worker thread. One LangGraph thread (thread_id = run id) per run."""
+"""Drives each run's graph. One LangGraph thread (thread_id = run id) per run, checkpointed in the database.
+
+Where a run executes (app/runqueue.py): with STUDIO_RUN_MODE=inprocess, every step on this process's threads. With
+STUDIO_RUN_MODE=db, the API's runner (role "api") executes the steps that read and write documents and the gates, and
+its graph stops before each step that changes code (and its commit review): the run is then queued, and an agent
+worker's runner (role "worker", app/worker.py) continues it from the checkpoint until the next gate, question, review
+or the end. What decides is the graph's next node: a resume, retry or restart whose next node changes code is queued
+too. A worker never hands a run back: it executes whatever comes until the run stops."""
 
 import json
 import logging
@@ -15,7 +22,9 @@ from app.db.session import emit, session_scope
 from app import delivery, git_auth, legacy, projects, repos
 from app.orchestrator import questions
 from app.orchestrator.checkpointer import SqlAlchemySaver
-from app.orchestrator.graph import build_graph, follow_note, node_before
+from app.config import queued_runs
+from app import runqueue
+from app.orchestrator.graph import build_graph, code_nodes, follow_note, node_before
 from app.orchestrator.stages import FOLLOWS_DOCUMENTS, Workflow
 from app.tools import git_ops
 from app.workspace import ensure as ensure_workspace
@@ -74,33 +83,35 @@ def read_latest_monolith(run_id: str, user_id: int | None = None) -> None:
                            f"(was {str(before.get('sha') or '')[:10]})")
 
 
-def _then(first, second):
-    """Both preparations, in order (either may be None)."""
-    if first is None or second is None:
-        return first or second
-    return lambda: (first(), second())
-
-
-class RunBusyError(RuntimeError):
-    pass
+RunBusyError = runqueue.RunBusyError
 
 
 class Runner:
     # Generous: a run whose agent is waiting for an answer holds its worker thread.
-    def __init__(self, max_workers: int = 16):
+    def __init__(self, max_workers: int = 16, role: str = "api"):
+        self.role = role  # "api" | "worker" (app/worker.py)
         self._saver = SqlAlchemySaver()  # checkpoints live in the studio database
         self._graphs: dict[str, object] = {}  # workflow definition (JSON) -> compiled graph
         self._pool = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="run")
         self._active: set[str] = set()
         self._lock = threading.Lock()
+        self._job = threading.local()  # on a worker: the job the thread executes (app/runqueue.py)
+
+    @property
+    def hands_off(self) -> bool:
+        """Steps that change code go to the agent workers (the API, with queued runs)."""
+        return self.role == "api" and queued_runs()
 
     @staticmethod
     def _config(run_id: str) -> dict:
         return {"configurable": {"thread_id": run_id}}
 
     def is_active(self, run_id: str) -> bool:
+        """Executing here, or queued for or executing on an agent worker."""
         with self._lock:
-            return run_id in self._active
+            if run_id in self._active:
+                return True
+        return queued_runs() and runqueue.has_open(run_id)
 
     def has_active(self) -> bool:
         with self._lock:
@@ -112,10 +123,11 @@ class Runner:
         if stages is None:
             with session_scope() as s:
                 stages = s.get(Run, run_id).stage_defs
-        key = json.dumps(stages, sort_keys=True)
+        hand_off = self.hands_off
+        key = json.dumps([stages, hand_off], sort_keys=True)
         with self._lock:
             if key not in self._graphs:
-                self._graphs[key] = build_graph(Workflow.from_dicts(stages), self._saver)
+                self._graphs[key] = build_graph(Workflow.from_dicts(stages), self._saver, hand_off=hand_off)
             return self._graphs[key]
 
     def pending_gate(self, run_id: str, stages: list[dict] | None = None) -> dict | None:
@@ -130,12 +142,12 @@ class Runner:
 
     def resume(self, run_id: str, decision: dict, user_id: int | None = None) -> None:
         """Continue past a gate. A rejection re-runs steps: a discovery run reads the monolith's latest for them."""
-        prepare = None
+        prepare = []
         if decision.get("decision") == "reject":
             with session_scope() as s:
-                latest = reads_latest_on_rerun(s.get(Run, run_id))
-            prepare = (lambda: read_latest_monolith(run_id, user_id)) if latest else None
-        self._submit(run_id, Command(resume=decision), prepare=prepare)
+                if reads_latest_on_rerun(s.get(Run, run_id)):
+                    prepare = [{"op": "read_latest", "user": user_id}]
+        self._submit(run_id, decision, prepare=prepare)
 
     def restart(self, run_id: str, stage: str, notes: str | None = None, fresh: bool = False,
                 new_branch: str | None = None, user_id: int | None = None) -> None:
@@ -160,22 +172,22 @@ class Runner:
                                                    for k in values["refresh"] if k != stage}}
         # Continue as if the step before had just finished (START for the first step); a pending gate is dropped.
         previous = node_before(Workflow.from_dicts(stages), stage)
-        with self._lock:
-            if run_id in self._active:
-                raise RunBusyError(f"Run {run_id} is already executing")
+        if self.is_active(run_id):
+            raise RunBusyError(f"Run {run_id} is already executing")
         with session_scope() as s:
             # The dropped gate never got a decision. Left as it is, the gate would reuse it when the workflow reaches
             # it again, older than the steps re-run since, so the timeline would show the gate as superseded.
             s.execute(delete(StageExecution).where(StageExecution.run_id == run_id,
                                                    StageExecution.status == "awaiting_approval"))
         self.graph_for(run_id).update_state(self._config(run_id), values, as_node=previous)
+        prepare = []
         if new_branch:  # fresh, on a new feature branch cut from the latest base branch
-            prepare = lambda: recut(run_id, stage, new_branch, user_id)  # noqa: E731
-        else:
-            prepare = (lambda: start_fresh(run_id, stage)) if fresh else None
+            prepare.append({"op": "recut", "stage": stage, "branch": new_branch, "user": user_id})
+        elif fresh:
+            prepare.append({"op": "start_fresh", "stage": stage})
         with session_scope() as s:
             if reads_latest_on_rerun(s.get(Run, run_id)):  # a discovery run re-runs on the monolith's latest
-                prepare = _then(prepare, lambda: read_latest_monolith(run_id, user_id))
+                prepare.append({"op": "read_latest", "user": user_id})
         self._submit(run_id, None, prepare=prepare)
 
     def amend(self, run_id: str, stage: str, notes: str, follow: list[str]) -> None:
@@ -200,9 +212,8 @@ class Runner:
                       "check": [k for k in follow if stage in FOLLOWS_DOCUMENTS.get(k, ())]},
         }
         previous = node_before(Workflow.from_dicts(stages), stage)
-        with self._lock:
-            if run_id in self._active:
-                raise RunBusyError(f"Run {run_id} is already executing")
+        if self.is_active(run_id):
+            raise RunBusyError(f"Run {run_id} is already executing")
         with session_scope() as s:  # the gate waiting now is dropped (as in restart)
             s.execute(delete(StageExecution).where(StageExecution.run_id == run_id,
                                                    StageExecution.status == "awaiting_approval"))
@@ -234,22 +245,104 @@ class Runner:
         # Invoking with None continues from the last checkpoint, re-running the node that failed.
         self._submit(run_id, None)
 
-    def _submit(self, run_id: str, inp, initial: bool = False, prepare=None) -> None:
+    def _goes_to_worker(self, run_id: str, initial: bool) -> bool:
+        """With queued runs: whether this execution starts with a step that changes code (always, on a worker)."""
+        if not queued_runs():
+            return False
+        if self.role == "worker":
+            return True
+        with session_scope() as s:
+            stages = s.get(Run, run_id).stage_defs
+        nodes = set(code_nodes(Workflow.from_dicts(stages)))
+        if not nodes:
+            return False
+        if initial:
+            return stages[0]["key"] in nodes
+        return bool(nodes & set(self.graph_for(run_id, stages).get_state(self._config(run_id)).next))
+
+    def _submit(self, run_id: str, resume: dict | None = None, initial: bool = False,
+                prepare: list[dict] | None = None) -> None:
+        """Execute the run (here or, with queued runs, on an agent worker): resume its pending interrupt with `resume`,
+        or continue from its checkpoint."""
+        prepare = prepare or []
+        if self._goes_to_worker(run_id, initial):
+            if self.is_active(run_id) and self.role == "api":
+                raise RunBusyError(f"Run {run_id} is already executing")
+            self._queue(run_id, runqueue.Job(run_id, resume, initial, prepare))
+            return
         with self._lock:
             if run_id in self._active:
                 raise RunBusyError(f"Run {run_id} is already executing")
             self._active.add(run_id)
         try:  # shown as running at once, so the page that asked (an approval, a re-run) doesn't offer it again
+            if queued_runs() and runqueue.has_open(run_id):
+                raise RunBusyError(f"Run {run_id} is already executing")
             with session_scope() as s:
                 run = s.get(Run, run_id)
                 run.status, run.error = "running", None
+                if queued_runs():
+                    run.executor = "api"
         except Exception:
             with self._lock:
                 self._active.discard(run_id)
             raise
-        self._pool.submit(self._drive, run_id, inp, initial, prepare)
+        self._pool.submit(self._drive, run_id, resume, initial, prepare)
 
-    def _drive(self, run_id: str, inp, initial: bool, prepare=None) -> None:
+    def _queue(self, run_id: str, job: runqueue.Job) -> None:
+        """Queue the run for an agent worker; it shows as running (waiting for a worker) meanwhile."""
+        runqueue.enqueue(job, replacing=getattr(self._job, "id", None))
+        with session_scope() as s:
+            run = s.get(Run, run_id)
+            run.status, run.error = "running", None
+            stage = next((d for d in run.stage_defs if d["key"] == run.current_stage), None)
+        emit(run_id, "status", "Waiting for an agent worker to take the steps that change code"
+                               f"{' (' + (stage.get('title') or stage['key']) + ')' if stage else ''}")
+
+    def _prepare(self, run_id: str, steps: list[dict]) -> None:
+        """What a restart or rejection does before the graph continues (it may clone the monolith, so here)."""
+        for step in steps:
+            op = step["op"]
+            if op == "recut":  # fresh, on a new feature branch cut from the latest base branch
+                recut(run_id, step["stage"], step["branch"], step.get("user"))
+            elif op == "start_fresh":
+                start_fresh(run_id, step["stage"])
+            elif op == "read_latest":
+                read_latest_monolith(run_id, step.get("user"))
+            else:
+                raise ValueError(f"Unknown preparation {op}")
+
+    def execute(self, claim: runqueue.Claim) -> None:
+        """On an agent worker: execute a claimed job until the run stops (a gate, a question, a review, the end)."""
+        job, run_id = claim.job, claim.job.run_id
+        with self._lock:
+            if run_id in self._active:
+                raise RunBusyError(f"Run {run_id} is already executing")
+            self._active.add(run_id)
+        self._job.id = claim.id
+        try:
+            resume, initial, prepare = job.resume, job.initial, job.prepare
+            if claim.recovered:  # the worker that had it stopped: continue from the last checkpoint
+                questions.cancel_open(run_id)
+                snapshot = self.graph_for(run_id).get_state(self._config(run_id))
+                if snapshot.values:
+                    initial = False
+                    if not any(t.interrupts for t in snapshot.tasks):
+                        resume = None  # the decision was taken in: the graph went on from there
+                if prepare:
+                    emit(run_id, "log", "The agent worker that was preparing this run stopped: preparing it again")
+                emit(run_id, "status", "Continuing on another agent worker from the last finished step")
+            with session_scope() as s:
+                run = s.get(Run, run_id)
+                run.status, run.error = "running", None
+            self._drive(run_id, resume, initial, prepare)
+        finally:
+            self._job.id = None
+            with self._lock:
+                self._active.discard(run_id)
+
+    def _drive(self, run_id: str, resume: dict | None, initial: bool, prepare: list[dict] | None = None) -> None:
+        inp = Command(resume=resume) if resume is not None else None
+        hand_off = False
         try:
             with session_scope() as s:
                 run = s.get(Run, run_id)
@@ -302,11 +395,17 @@ class Runner:
                        "feedback": {}, "stage_shas": {}}
             else:
                 ensure_workspace(run_id)
-            if prepare is not None:  # e.g. a fresh restart's rollback, done here as it may clone the monolith
-                prepare()
+            if prepare:  # e.g. a fresh restart's rollback, done here as it may clone the monolith
+                self._prepare(run_id, prepare)
 
-            self.graph_for(run_id).invoke(inp, self._config(run_id))
+            graph = self.graph_for(run_id)
+            graph.invoke(inp, self._config(run_id))
             gate, error = self.pending_gate(run_id), None
+            if gate is None and self.hands_off:  # stopped before a step that changes code: a worker continues
+                with session_scope() as s:
+                    stages = s.get(Run, run_id).stage_defs
+                hand_off = bool(set(code_nodes(Workflow.from_dicts(stages)))
+                                & set(graph.get_state(self._config(run_id)).next))
         except Exception as e:
             log.exception("Run %s failed", run_id)
             gate, error = None, e
@@ -320,6 +419,13 @@ class Runner:
 
         if self._apply_pending_change(run_id):  # a change to an approved step was asked for while it worked
             return
+        if hand_off and error is None:
+            try:
+                self._queue(run_id, runqueue.Job(run_id))
+                return
+            except Exception as e:  # noqa: BLE001 - the run shows it instead of staying "running"
+                log.exception("Queuing run %s for an agent worker failed", run_id)
+                error = e
         if gate and gate.get("kind") == "branches" and not gate["repository"].get("checked_out"):
             _fetch_for_question(run_id, gate["repository"]["url"])
         review = error is None and not gate and delivery.wants_review(run_id)
@@ -403,12 +509,19 @@ class Runner:
                 pass
 
     def recover_interrupted(self) -> None:
-        """Runs left running (or waiting for an answer) by a previous process are failed; the user can retry them
-        from the UI."""
-        questions.cancel_open()
+        """Runs left running (or waiting for an answer) by a previous API process are failed; the user can retry them
+        from the UI. Runs queued for or executing on agent workers go on: a worker that stopped is noticed by the
+        others (its claim expires, app/runqueue.py)."""
+        if queued_runs():
+            elsewhere = runqueue.runs_with_open_jobs()
+        else:  # no longer queuing runs: what was queued executes nowhere
+            runqueue.cancel_all("Runs are no longer queued for agent workers (STUDIO_RUN_MODE)")
+            elsewhere = set()
+        questions.cancel_open(exclude=elsewhere)
         with session_scope() as s:
             for run in s.query(Run).filter(Run.status.in_(["running", "awaiting_input"])):
-                run.status, run.error = "failed", "Interrupted by a server restart. Retry to resume."
+                if run.id not in elsewhere:
+                    run.status, run.error = "failed", "Interrupted by a server restart. Retry to resume."
 
 
 runner: Runner | None = None
@@ -419,3 +532,9 @@ def get_runner() -> Runner:
     if runner is None:
         runner = Runner()
     return runner
+
+
+def use_runner(r: Runner) -> None:
+    """This process's runner (an agent worker's, app/worker.py)."""
+    global runner
+    runner = r

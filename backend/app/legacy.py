@@ -15,25 +15,21 @@ copy is made again from the mirror when it is missing.
 import json
 import os
 import stat
-import threading
 from datetime import UTC, datetime
 from pathlib import Path
 
 from sqlalchemy import select
 
-from app import repos, settings_store
+from app import file_lock, repos, settings_store
 from app.config import settings
 from app.db.models import Run
 from app.db.session import session_scope
 from app.tools import git_ops
 
-_locks: dict[str, threading.Lock] = {}
-_guard = threading.Lock()
 
-
-def _lock(project: str) -> threading.Lock:
-    with _guard:
-        return _locks.setdefault(project, threading.Lock())
+def _lock(project: str):
+    """One change to the project's shared copies at a time, across the API and the agent workers."""
+    return file_lock.locked(root(project))
 
 
 def root(project: str) -> Path:

@@ -32,6 +32,24 @@ class Settings(BaseSettings):
     codebrain_token: str = ""
     stub_questions: bool = False  # stub agents ask a question per stage, to exercise the question UI without Claude
 
+    # Where runs execute (app/runqueue). "inprocess": every step in the API's own threads (one process, as before).
+    # "db": steps that change code are queued in the run_jobs table for agent workers (`python -m app.worker`, any
+    # number of processes on machines sharing the data folder); the documents and gates stay in the API.
+    run_mode: str = "inprocess"
+    worker_slots: int = 4  # runs one worker process executes at once
+    run_cap_per_user: int = 2  # code steps one person's runs execute at once on the workers (more wait in the queue)
+    lease_seconds: int = 120  # a worker that stops renewing its claim this long is presumed gone: another resumes it
+    heartbeat_seconds: int = 30
+    max_attempts: int = 3  # claims of one queued job (a worker died each time) before its run is shown as failed
+    worker_poll_seconds: float = 2.0
+
+    @field_validator("run_mode")
+    @classmethod
+    def _known_mode(cls, value: str) -> str:
+        if value not in ("inprocess", "db"):
+            raise ValueError("STUDIO_RUN_MODE is inprocess or db")  # kafka: a later adapter
+        return value
+
     @field_validator("data_dir")
     @classmethod
     def _anchored(cls, value: Path) -> Path:
@@ -47,4 +65,9 @@ class Settings(BaseSettings):
 
 
 settings = Settings()
+
+
+def queued_runs() -> bool:
+    """Code steps run on agent workers (STUDIO_RUN_MODE=db)."""
+    return settings.run_mode == "db"
 DATA_DIR_FROM_ENV = "data_dir" in settings.model_fields_set  # the Settings page can't change it then

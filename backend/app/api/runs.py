@@ -19,7 +19,7 @@ from app.api.schemas import (
 )
 from app.agents import common
 from app.agents.base_agent import DOCS_ROOT
-from app.config import settings
+from app.config import queued_runs, settings
 from app.db.models import Approval, Artifact, AuditEvent, Domain, Question, Run, StageExecution, utcnow
 from app.db.session import emit, emitted, get_db, session_scope
 from app import (agent_store, auth, code_graph, contracts_store, delivery, discovery_store, document_export,
@@ -263,6 +263,9 @@ def get_run(run_id: str, db: Session = Depends(get_db), access: ProjectAccess = 
     update = None if get_runner().is_active(run_id) else run_workflow.plan(run)
     detail.workflow_update = update and {k: v for k, v in update.items() if k not in ("stages", "rerun_stages")}
     detail.stopping = common.stop_requested(run_id)
+    if queued_runs() and run.status in WORKING:
+        from app import runqueue
+        detail.queue = runqueue.state(run_id)
     return detail
 
 
@@ -866,7 +869,9 @@ async def events(run_id: str, request: Request, after: int = 0):
                 yield {"event": "ready", "data": str(last_id)}
             # The database is read again only once this process recorded an event of the run (checked every 0.5 s),
             # or after EVENTS_FALLBACK_SECONDS in case one was recorded some other way
-            while (emitted(run_id) == mark and time.monotonic() - read_at < EVENTS_FALLBACK_SECONDS
+            # (with agent workers, events are recorded by other processes too: the database is read every second)
+            fallback = 1 if queued_runs() else EVENTS_FALLBACK_SECONDS
+            while (emitted(run_id) == mark and time.monotonic() - read_at < fallback
                    and not await request.is_disconnected()):
                 await asyncio.sleep(0.5)
 

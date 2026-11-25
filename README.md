@@ -870,9 +870,24 @@ database needs the same key, so back it up. If it's lost, users enter their toke
 
 ## Deployment
 
-- **One backend process.** Runs (up to 16 at once), reviews and catalogue updates are coordinated with in-process
-  locks, so run one backend process (as `dev.sh` does). Several processes or instances would need database or file
-  locks instead.
+- **One API process, any number of agent workers.** By default (`STUDIO_RUN_MODE=inprocess`) every step of every
+  run executes in the API process (up to 16 runs at once), as `dev.sh` starts it. With `STUDIO_RUN_MODE=db`, the
+  steps that change code (and their commit reviews) are queued in the database for **agent workers** instead, while
+  the documents, gates and reviews stay in the API:
+
+  ```bash
+  STUDIO_RUN_MODE=db ./dev.sh                  # API, UI and one worker (STUDIO_WORKERS=2 for two)
+  STUDIO_RUN_MODE=db backend/.venv/bin/python -m app.worker --slots 4   # another worker, here or elsewhere
+  ```
+
+  Workers share the API's database and data folder (`STUDIO_DATA_DIR`: repository mirrors, workspaces) and secret
+  key. A run is queued when it reaches a step that changes code (usually when the design is approved); a worker takes
+  it, executes until the next gate, question or review, and the run page shows where it is ("Waiting for an agent
+  worker (2nd in the queue)", "On agent worker …"). Each person's runs execute at most `STUDIO_RUN_CAP_PER_USER`
+  (2) code steps at once; the others wait. A worker renews its claim every `STUDIO_HEARTBEAT_SECONDS` (30); one
+  that stops (crashed, killed) loses its runs to another worker after `STUDIO_LEASE_SECONDS` (120), which continues
+  them from the last finished step, up to `STUDIO_MAX_ATTEMPTS` (3) times. Ctrl+C or SIGTERM gives a worker's runs
+  back at once. Restarting the API doesn't affect runs on workers. Use PostgreSQL or Oracle for this mode.
 - **Toolchains**: the project's legacy and target toolchain homes (Project → Settings), e.g. a JDK 8 and a JDK 25:
   the lift and acceptance steps build with the legacy one, Modernisation, the orchestrator service and Service tests
   with the target one. Service tests uses Docker for Testcontainers when available (`DOCKER_HOST` and

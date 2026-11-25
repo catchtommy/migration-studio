@@ -88,6 +88,8 @@ def delete(project: str, run_ids: list[str]) -> int:
             if row.key not in used:
                 s.delete(row)
         s.query(Run).filter(Run.id.in_(ids)).delete(synchronize_session=False)
+    from app import runqueue
+    runqueue.forget(ids)
     for run_id in ids:
         get_runner().forget(run_id)  # its graph checkpoints
         common.request_stop(run_id, on=False)

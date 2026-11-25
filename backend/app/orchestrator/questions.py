@@ -10,11 +10,13 @@ import time
 
 from sqlalchemy import select
 
+from app.config import queued_runs
 from app.db.models import Question, Run, utcnow
 from app.db.session import emit, session_scope
 
 POLL_SECONDS = 0.5
 RECHECK_SECONDS = 10
+QUEUED_RECHECK_SECONDS = 2  # with agent workers the answer is recorded by the API, another process: no signal
 SKIPPED = "The user chose not to answer. Use your best judgement and state the assumption in your output."
 
 shutting_down = threading.Event()
@@ -55,9 +57,10 @@ def ask(run_id: str, stage: str, attempt: int, question: str, options: list[str]
     # The question is read again when an answer or a cancellation is recorded (they happen in this process: _signal),
     # or every RECHECK_SECONDS in case one came some other way; a wait can last hours, so not every POLL_SECONDS.
     seen, checked = None, 0.0
+    recheck = QUEUED_RECHECK_SECONDS if queued_runs() else RECHECK_SECONDS
     while not shutting_down.is_set():
         with _changed:
-            if seen == _version and time.monotonic() - checked < RECHECK_SECONDS:
+            if seen == _version and time.monotonic() - checked < recheck:
                 _changed.wait(POLL_SECONDS)  # wakes on a signal; the timeout notices a shutdown
                 continue
             seen = _version
@@ -99,10 +102,13 @@ def answered_for(run_id: str, stage: str) -> list[tuple[str, str, int]]:
         return [(q.question, q.answer, q.attempt) for q in rows]
 
 
-def cancel_open(run_id: str | None = None) -> None:
+def cancel_open(run_id: str | None = None, exclude: set[str] | None = None) -> None:
+    """Cancel the run's open questions (every run's without `run_id`, but the runs in `exclude`)."""
     with session_scope() as s:
         query = s.query(Question).filter(Question.status == "open")
         if run_id:
             query = query.filter(Question.run_id == run_id)
+        if exclude:
+            query = query.filter(Question.run_id.not_in(list(exclude)))
         query.update({Question.status: "cancelled"})
     _signal()

@@ -3,6 +3,7 @@ the required-documents check and artifact collection."""
 
 import json
 import threading
+import time
 from pathlib import Path
 
 from app import (boundary_check, contracts_store, discovery_store, module_guardrails, orchestrator_guardrails,
@@ -25,27 +26,69 @@ class RunStopped(AgentFailed):
 
 
 # Runs being stopped, with why: their agent ends at its next turn or tool call (app/run_cleanup.py, a change asked
-# for to an approved step).
+# for to an approved step). With agent workers (STUDIO_RUN_MODE=db) the run may execute in another process: the reason
+# is also kept on the run (Run.stop_reason), which agents read at most every STOP_CHECK_SECONDS.
 _stopping: dict[str, str] = {}
 _stopping_lock = threading.Lock()
+STOP_CHECK_SECONDS = 2.0
+_checked: dict[str, tuple[float, str | None]] = {}  # run id -> (when read, the run's stop reason then)
 
 
 def request_stop(run_id: str, on: bool = True, reason: str = "Stopped by an admin") -> None:
+    from app.config import queued_runs
+
     with _stopping_lock:
         if on:
             _stopping[run_id] = reason
         else:
             _stopping.pop(run_id, None)
+        _checked.pop(run_id, None)
+    if queued_runs():
+        from app import runqueue
+        from app.db.models import Run
+        from app.db.session import session_scope
+
+        with session_scope() as s:
+            run = s.get(Run, run_id)
+            if run is not None and (run.stop_reason or None) != (reason if on else None):
+                run.stop_reason = reason[:500] if on else None
+        if on and runqueue.cancel(run_id):  # not started on a worker yet: it won't be, so it stops now
+            from app.db.session import emit
+
+            with session_scope() as s:
+                run = s.get(Run, run_id)
+                if run is not None and run.status == "running":
+                    run.status, run.error, run.stop_reason = "failed", f"{reason} before an agent worker took it", None
+            emit(run_id, "error", f"Run failed: {reason} before an agent worker took it")
+
+
+def _stop_reason(run_id: str) -> str | None:
+    from app.config import queued_runs
+
+    with _stopping_lock:
+        reason = _stopping.get(run_id)
+        if reason or not queued_runs():
+            return reason
+        checked = _checked.get(run_id)
+    if checked is not None and time.monotonic() - checked[0] < STOP_CHECK_SECONDS:
+        return checked[1]
+    from app.db.models import Run
+    from app.db.session import session_scope
+
+    with session_scope() as s:
+        run = s.get(Run, run_id)
+        reason = run.stop_reason if run is not None else None
+    with _stopping_lock:
+        _checked[run_id] = (time.monotonic(), reason)
+    return reason
 
 
 def stop_requested(run_id: str) -> bool:
-    with _stopping_lock:
-        return run_id in _stopping
+    return _stop_reason(run_id) is not None
 
 
 def raise_if_stopped(ctx: AgentContext) -> None:
-    with _stopping_lock:
-        reason = _stopping.get(ctx.run_id)
+    reason = _stop_reason(ctx.run_id)
     if reason:
         raise RunStopped(reason)
 

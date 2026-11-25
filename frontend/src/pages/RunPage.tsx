@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { api, MONOLITH, runSubject } from "../lib/api";
+import { api, MONOLITH, runSubject, type RunQueueState } from "../lib/api";
 import { useRunEvents, useWorkflows, useCan } from "../lib/hooks";
 import { ActivityLog } from "../components/ActivityLog";
 import { AmendPanel } from "../components/AmendPanel";
@@ -72,6 +72,7 @@ export function RunPage() {
           </h1>
           <StatusBadge status={run.status} />
           <StopRun run={run} />
+          <QueueNote queue={run.queue} />
           {run.pending_change && (
             <span className="text-sm text-warn">
               Change to {run.changeable?.[run.pending_change.stage] ?? run.pending_change.stage} requested by {run.pending_change.by}: stopping the working step…
@@ -179,4 +180,24 @@ export function RunPage() {
       </div>
     </div>
   );
+}
+
+/** Where a run's code steps stand with the agent workers (STUDIO_RUN_MODE=db). */
+export function QueueNote({ queue }: { queue?: RunQueueState | null }) {
+  if (!queue) return null;
+  if (queue.status === "queued") {
+    return (
+      <span className="text-sm text-subtle" title="Steps that change code run on agent workers">
+        Waiting for an agent worker{queue.position ? ` (${ordinal(queue.position)} in the queue)` : ""}
+        {queue.attempts > 0 && " · continuing from the last finished step"}
+      </span>
+    );
+  }
+  return <span className="text-sm text-subtle">On agent worker {queue.worker}</span>;
+}
+
+function ordinal(n: number): string {
+  const tens = n % 100;
+  const suffix = tens >= 11 && tens <= 13 ? "th" : ({ 1: "st", 2: "nd", 3: "rd" } as Record<number, string>)[n % 10] ?? "th";
+  return `${n}${suffix}`;
 }

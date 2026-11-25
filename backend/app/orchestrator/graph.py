@@ -845,7 +845,15 @@ def node_before(workflow: Workflow, key: str) -> str:
     return commit_node_key(prev.key) if prev.code else prev.key
 
 
-def build_graph(workflow: Workflow, checkpointer):
+def code_nodes(workflow: Workflow) -> list[str]:
+    """The nodes that change code: the steps with `code` and their commit reviews. With queued runs they execute on
+    agent workers (app/runqueue.py)."""
+    return [n for st in workflow.stages if st.kind == "agent" and st.code
+            for n in (st.key, commit_node_key(st.key))]
+
+
+def build_graph(workflow: Workflow, checkpointer, hand_off: bool = False):
+    """`hand_off`: the graph stops before each node that changes code (for the API, which queues them for a worker)."""
     g = StateGraph(MigrationState)
     reviewed = {k for st in workflow.stages if st.kind == "gate" for k in st.reviews}
     for stage in workflow.stages:
@@ -874,4 +882,4 @@ def build_graph(workflow: Workflow, checkpointer):
             chain.append(workflow.next_stage(stage.key) or END)
             for a, b in zip(chain, chain[1:]):
                 g.add_edge(a, b)
-    return g.compile(checkpointer=checkpointer)
+    return g.compile(checkpointer=checkpointer, interrupt_before=code_nodes(workflow) if hand_off else None)

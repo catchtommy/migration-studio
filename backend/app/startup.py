@@ -7,7 +7,8 @@ from sqlalchemy import URL
 from app import agent_store, auth, domain_store, legacy, projects, run_cleanup, shared_texts, workflow_store
 from app.db import session, transfer
 from app import workspace
-from app.config import settings
+from app import cache
+from app.config import queued_runs, settings
 from app.orchestrator.runner import get_runner
 from app.tools import git_ops
 
@@ -17,6 +18,8 @@ log = logging.getLogger(__name__)
 def open_database(url: URL) -> None:
     session.configure(url)
     session.init_db()
+    if queued_runs():  # agent workers write too: what this process cached is read again sooner (app/cache.py)
+        cache.TTL_SECONDS = min(cache.TTL_SECONDS, 5)
     transfer.import_legacy_checkpoints(session.get_engine())
     auth.seed()
     projects.seed()
