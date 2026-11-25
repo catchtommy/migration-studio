@@ -145,6 +145,8 @@ class RunDetail(RunOut):
     executor: str | None = None
     # Its job for the agent workers, while one is open: {"status": queued|claimed, "position" (1 = next), "worker"}
     queue: dict | None = None
+    # What its next code step waits for (app/reservations.py): {"reason", "files", "runs", "since", "retry_at"}
+    waiting_on: dict | None = None
     # top down: agent steps that can't be re-run yet (an earlier step failed or was rolled back), with the reason
     rerun_blocked: dict[str, str] = {}
     # At a gate and once done: the functional specification's coverage (app/functional_spec.py report), report only

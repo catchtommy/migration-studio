@@ -128,6 +128,8 @@ def _status(run: Run, key: str, record: dict, user_id: int | None) -> dict:
             if fresh["state"] == "merged" and pr.get("state") != "merged":
                 emit(run.id, "status", f"{out['name']}: #{latest.id} was merged into {latest.target_branch}"
                                        f"{' as ' + latest.merge_sha[:10] if latest.merge_sha else ''}")
+                from app import reservations
+                reservations.release(run.id, f"#{latest.id} was merged", repository=record["repository"])
             elif fresh["state"] == "closed" and pr.get("state") != "closed":
                 emit(run.id, "status", f"{out['name']}: #{latest.id} was closed without merging")
         out["pull_request"] = fresh

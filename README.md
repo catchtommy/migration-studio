@@ -801,6 +801,15 @@ their name are recognised; name others under **Project settings → Git platform
 the platform down), the commit still succeeds and the run page says why, with **Open it now**. After a merge, the
 repositories' own pipelines tell the code graph (templates in `ci/`).
 
+**Two runs never change the same monolith files at once.** When a run reaches its first step that changes the
+monolith (after its branches are confirmed), it reserves the files its steps will change: with a code graph, the
+feature's files and the files calling into them (to reroute), from the graph's impact analysis; with or without one,
+the paths named in the run's inputs. Widely used code ("hotspots") is not reserved, or every run would wait. A run
+that needs a file another run holds waits, showing which run and files, and tries again every minute without holding
+a worker; it holds its files until its monolith merge request is merged (or it completes without one, is deleted, or an
+admin releases them from its page). Before reserving, a run also waits while the code graph is behind the base branch,
+after asking it to sync, so the impact analysis and task packs describe the code it changes.
+
 ## How it works
 
 - **Run** = one `(domain, feature)` through one workflow; one LangGraph thread, checkpointed in the studio database

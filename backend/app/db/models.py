@@ -76,6 +76,9 @@ class Run(Base):
     executor: Mapped[str | None] = mapped_column(String(128))
     # Why it is being stopped (an admin, a change asked for): seen by its agent wherever it executes. None: it isn't.
     stop_reason: Mapped[str | None] = mapped_column(String(500))
+    # What its next step that changes code waits for (app/reservations.py): {"reason", "files", "runs", "since",
+    # "retry_at"}. None: it waits for nothing.
+    waiting_on: Mapped[dict | None] = mapped_column(JSONText)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, onupdate=utcnow)
 
@@ -112,6 +115,24 @@ class RunJob(Base):
     error: Mapped[str | None] = mapped_column(LongText)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
     finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+
+
+class FileReservation(Base):
+    """A monolith file a run's steps will change, held from its first step that changes code until its change is
+    merged (app/reservations.py): another run that would change it waits meanwhile."""
+
+    __tablename__ = "file_reservations"
+    __table_args__ = (Index("ix_file_reservations_project_released", "project", "released_at"),)
+
+    id: Mapped[int] = mapped_column(Integer, Identity(), primary_key=True)
+    project: Mapped[str] = mapped_column(String(64))
+    run_id: Mapped[str] = mapped_column(String(36), index=True)
+    repository: Mapped[str] = mapped_column(String(512))  # the repository's URL, as the run has it
+    path: Mapped[str] = mapped_column(String(1000))  # a file, or a folder ending in "/" (everything in it)
+    reason: Mapped[str] = mapped_column(String(255), default="")
+    reserved_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    released_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    released_why: Mapped[str | None] = mapped_column(String(255))
 
 
 class StageExecution(Base):

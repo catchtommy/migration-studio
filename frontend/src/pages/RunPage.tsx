@@ -19,6 +19,7 @@ import { DiscardRun, StartOver } from "../components/StartOver";
 import { runTokens } from "../components/TokenUsage";
 import { FailedRun, StopRun } from "../components/RunControls";
 import { hasPullRequests, PullRequests } from "../components/PullRequests";
+import { ReservedFiles, WaitingNote } from "../components/Reservations";
 
 export function RunPage() {
   const canRetry = useCan("runs.start");
@@ -73,7 +74,7 @@ export function RunPage() {
           </h1>
           <StatusBadge status={run.status} />
           <StopRun run={run} />
-          <QueueNote queue={run.queue} />
+          {!run.waiting_on && <QueueNote queue={run.queue} />}
           {run.pending_change && (
             <span className="text-sm text-warn">
               Change to {run.changeable?.[run.pending_change.stage] ?? run.pending_change.stage} requested by {run.pending_change.by}: stopping the working step…
@@ -146,6 +147,9 @@ export function RunPage() {
       {run.status === "awaiting_approval" && run.pending_gate && (
         <ApprovalPanel key={run.pending_gate.gate + run.stages.length} runId={run.id} gate={run.pending_gate} stages={stages} coverage={run.functional_coverage} replaceOption={run.scope === "monolith"} />
       )}
+
+      {run.status === "running" && <WaitingNote waiting={run.waiting_on} />}
+      <ReservedFiles key={`${run.status}:${run.waiting_on ? 1 : 0}`} run={run} />
 
       {hasPullRequests(run) && <PullRequests run={run} atGate={run.status === "awaiting_approval"} />}
 

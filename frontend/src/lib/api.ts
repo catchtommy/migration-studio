@@ -285,6 +285,22 @@ export interface AgentInputs {
   base_branch?: string; // and from which branch ("" the repository's default)
 }
 
+export interface WaitingOn {
+  reason: string;
+  files: string[];
+  runs: { id: string; domain: string; operation: string; status: string }[];
+  since: string;
+  retry_at: string;
+}
+
+/** A monolith file a run holds until its change is merged. */
+export interface Reservation {
+  path: string; // a file, or a folder ending in "/"
+  reason: string;
+  repository: string;
+  since: string;
+}
+
 export interface RunQueueState {
   status: "queued" | "claimed";
   position: number | null;
@@ -309,6 +325,8 @@ export interface RunDetail extends Run {
   executor?: string | null;
   // Its job for the agent workers while one is open: position 1 = next to be taken
   queue?: RunQueueState | null;
+  // What its next step that changes code waits for: monolith files another run holds, a code graph behind main
+  waiting_on?: WaitingOn | null;
   rerun_blocked?: Record<string, string>; // top down: steps that can't be re-run yet, with the reason (an earlier step failed)
   functional_coverage?: FunctionalCoverage | null; // at a gate and once done: the functional specification's coverage
   // a change to an approved step asked for while the run works: applied when the working step stops
@@ -951,6 +969,8 @@ async function download(path: string, fallbackName: string): Promise<void> {
 export const api = {
   runs: () => request<RunSummary[]>("/runs"),
   run: (id: string, signal?: AbortSignal) => request<RunDetail>(`/runs/${id}`, { signal }),
+  reservations: (id: string, signal?: AbortSignal) => request<Reservation[]>(`/runs/${id}/reservations`, { signal }),
+  releaseReservations: (id: string) => request<{ released: number }>(`/runs/${id}/reservations/release`, { method: "POST" }),
   pullRequests: (id: string, signal?: AbortSignal) => request<RunPullRequest[]>(`/runs/${id}/pull-requests`, { signal }),
   openPullRequest: (id: string, repo: string) =>
     request<PullRequest>(`/runs/${id}/pull-requests/${encodeURIComponent(repo)}`, { method: "POST" }),

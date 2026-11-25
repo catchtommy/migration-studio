@@ -23,7 +23,7 @@ from app import delivery, git_auth, legacy, projects, repos
 from app.orchestrator import questions
 from app.orchestrator.checkpointer import SqlAlchemySaver
 from app.config import queued_runs
-from app import runqueue
+from app import reservations, runqueue
 from app.orchestrator.graph import build_graph, code_nodes, follow_note, node_before
 from app.orchestrator.stages import FOLLOWS_DOCUMENTS, Workflow
 from app.tools import git_ops
@@ -298,6 +298,32 @@ class Runner:
         emit(run_id, "status", "Waiting for an agent worker to take the steps that change code"
                                f"{' (' + (stage.get('title') or stage['key']) + ')' if stage else ''}")
 
+    def _wait(self, run_id: str, waiting: "reservations.Waiting") -> None:
+        """The run's next code step waits (files held by another run, the code graph behind main): try again in
+        RETRY_SECONDS, on a worker (queued, so no worker is held meanwhile) or on this process's timer."""
+        reservations.wait(run_id, waiting)
+        if queued_runs():
+            try:
+                runqueue.enqueue(runqueue.Job(run_id), replacing=getattr(self._job, "id", None),
+                                 delay=reservations.RETRY_SECONDS)
+            except RunBusyError:
+                pass  # queued already
+            return
+
+        def again():
+            with session_scope() as s:
+                run = s.get(Run, run_id)
+                still = run is not None and run.status == "running" and run.waiting_on
+            if still and not self.is_active(run_id):
+                try:
+                    self._submit(run_id, None)
+                except Exception:  # noqa: BLE001 - e.g. started otherwise meanwhile
+                    log.exception("Trying run %s's waiting step again failed", run_id)
+
+        timer = threading.Timer(reservations.RETRY_SECONDS, again)
+        timer.daemon = True
+        timer.start()
+
     def _prepare(self, run_id: str, steps: list[dict]) -> None:
         """What a restart or rejection does before the graph continues (it may clone the monolith, so here)."""
         for step in steps:
@@ -342,7 +368,7 @@ class Runner:
 
     def _drive(self, run_id: str, resume: dict | None, initial: bool, prepare: list[dict] | None = None) -> None:
         inp = Command(resume=resume) if resume is not None else None
-        hand_off = False
+        hand_off, waiting = False, None
         try:
             with session_scope() as s:
                 run = s.get(Run, run_id)
@@ -406,6 +432,8 @@ class Runner:
                     stages = s.get(Run, run_id).stage_defs
                 hand_off = bool(set(code_nodes(Workflow.from_dicts(stages)))
                                 & set(graph.get_state(self._config(run_id)).next))
+        except reservations.Waiting as w:  # its next code step can't start yet: tried again later
+            gate, error, waiting = None, None, w
         except Exception as e:
             log.exception("Run %s failed", run_id)
             gate, error = None, e
@@ -418,6 +446,9 @@ class Runner:
             request_stop(run_id, on=False)  # a stop asked for ends with this execution; a retry runs normally
 
         if self._apply_pending_change(run_id):  # a change to an approved step was asked for while it worked
+            return
+        if waiting is not None:
+            self._wait(run_id, waiting)
             return
         if hand_off and error is None:
             try:
@@ -435,6 +466,7 @@ class Runner:
             release_workspace(run_id)
         with session_scope() as s:
             run = s.get(Run, run_id)
+            run.waiting_on = None
             if error is not None:
                 run.status, run.error = "failed", str(error)
             elif gate and gate.get("kind") == "branches":  # a step waits for its branches to be confirmed
@@ -459,6 +491,8 @@ class Runner:
             emit(run_id, "status", "Workflow finished: review the code changes and commit them to git")
         elif not gate:
             emit(run_id, "status", "Migration run completed")
+        if error is None and not gate and not review:
+            reservations.after_run(run_id)  # nothing more changes its files, unless a merge is awaited
 
     def _apply_pending_change(self, run_id: str) -> bool:
         """When a change to an approved step was asked for while the run worked: now that the working step stopped (or

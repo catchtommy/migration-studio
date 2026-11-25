@@ -24,7 +24,7 @@ from app.config import queued_runs, settings
 from app.db.models import Approval, Artifact, AuditEvent, Domain, Question, Run, StageExecution, utcnow
 from app.db.session import emit, emitted, get_db, session_scope
 from app import (agent_store, auth, code_graph, contracts_store, delivery, discovery_store, document_export,
-                 domain_modules, gate_checklist, projects, pull_requests, repos, run_cleanup, run_workflow, settings_store, workflow_store, workspace)
+                 domain_modules, gate_checklist, projects, pull_requests, repos, reservations, run_cleanup, run_workflow, settings_store, workflow_store, workspace)
 from app.auth import CurrentUser, ProjectAccess, project_context, require, require_admin
 from app.domain_store import normalize_inputs
 from app.orchestrator import graph, questions
@@ -700,6 +700,12 @@ def stop_run(run_id: str, db: Session = Depends(get_db), access: ProjectAccess =
     question it waits on is cancelled. The step fails, keeping what it did; retry it, with notes or changed inputs,
     or from scratch."""
     run = _run_or_404(db, run_id)
+    if not get_runner().is_active(run_id) and run.status == "running" and run.waiting_on:
+        # waiting to try its code step again (app/reservations.py): it stops now
+        run.status, run.error, run.waiting_on = "failed", f"Stopped by {user.display_name} while waiting", None
+        db.commit()
+        emit(run_id, "error", f"Run failed: stopped by {user.display_name} while waiting", run.current_stage)
+        return {"stopping": False}
     if not get_runner().is_active(run_id):
         raise HTTPException(409, "The run isn't working right now, so there is nothing to stop")
     common.request_stop(run_id)
@@ -973,7 +979,31 @@ def commit_changes(run_id: str, body: CommitIn, db: Session = Depends(get_db),
         _go_on(run_id)  # committed right after the step: the workflow continues
     else:
         workspace.release_if_completed(run_id)  # the last commit finished the run
+        reservations.after_run(run_id)  # its files stay held only while its monolith pull request is open
     return result
+
+
+@router.get("/runs/{run_id}/reservations")
+def run_reservations(run_id: str, db: Session = Depends(get_db)) -> list[dict]:
+    """The monolith files the run holds until its change is merged (app/reservations.py)."""
+    _run_or_404(db, run_id)
+    return [{"path": r.path, "reason": r.reason, "repository": r.repository, "since": r.reserved_at.isoformat()}
+            for r in reservations.held(run_id)]
+
+
+@router.post("/runs/{run_id}/reservations/release")
+def release_reservations(run_id: str, db: Session = Depends(get_db),
+                         user: CurrentUser = Depends(require_admin("release a run's files"))) -> dict:
+    """Release the files a run holds (it sits at a gate for days, its change was merged some other way): runs
+    waiting for them go on."""
+    _run_or_404(db, run_id)
+    return {"released": reservations.release(run_id, f"released by {user.display_name}")}
+
+
+@router.get("/reservations")
+def all_reservations(access: ProjectAccess = Depends(project_context)) -> list[dict]:
+    """Every monolith file held in the project, by run."""
+    return reservations.project_reservations(access.project)
 
 
 @router.get("/runs/{run_id}/pull-requests")

@@ -90,6 +90,8 @@ def delete(project: str, run_ids: list[str]) -> int:
         s.query(Run).filter(Run.id.in_(ids)).delete(synchronize_session=False)
     from app import runqueue
     runqueue.forget(ids)
+    from app import reservations
+    reservations.forget(ids)
     from app import pull_requests
     for run_id in ids:
         pull_requests.forget(run_id)

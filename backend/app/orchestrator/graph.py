@@ -442,6 +442,11 @@ def make_agent_node(workflow: Workflow, stage: StageDef):
             answer = interrupt(proposal)  # the runner shows the run as awaiting_branches
             delivery.apply_confirmation(run_id, proposal["repository"]["key"], answer,
                                         lambda msg: emit(run_id, "log", msg, stage.key))
+        if stage.code and not skipping:
+            # The monolith files the run's steps will change, held from the first such step; raises Waiting while
+            # another run holds them or the code graph is behind main (app/reservations.py): the runner retries.
+            from app import reservations
+            reservations.hold(run_id, stage.key)
 
         workspace.ensure(run_id)  # rebuilt if it was lost since the run was picked up: git needs it from here on
         workspace.exclude_nested(ws)  # documents live in the database, never in the workspace's git

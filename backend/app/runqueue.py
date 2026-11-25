@@ -62,9 +62,10 @@ class Claim:
     recovered: bool  # an earlier worker claimed it and stopped answering: the run continues from its checkpoint
 
 
-def enqueue(job: Job, replacing: int | None = None) -> int:
-    """Queue the run's next execution. `replacing`: the job this worker is executing now, which ends with it (a
-    worker queuing a run's next execution, e.g. a change asked for while it worked)."""
+def enqueue(job: Job, replacing: int | None = None, delay: float = 0) -> int:
+    """Queue the run's next execution (taken no sooner than `delay` seconds from now). `replacing`: the job this
+    worker is executing now, which ends with it (a worker queuing a run's next execution, e.g. a change asked for
+    while it worked)."""
     with session_scope() as s:
         run = s.get(Run, job.run_id, with_for_update=True)  # one enqueue of a run at a time
         if run is None:
@@ -75,7 +76,7 @@ def enqueue(job: Job, replacing: int | None = None) -> int:
         if s.scalar(select(RunJob.id).where(RunJob.run_id == job.run_id, RunJob.status.in_(OPEN)).limit(1)):
             raise RunBusyError(f"Run {job.run_id} is already executing")
         row = RunJob(run_id=job.run_id, project=run.project, user_id=run.started_by, payload=job.payload(),
-                     status="queued", available_at=utcnow(), attempts=0)
+                     status="queued", available_at=utcnow() + timedelta(seconds=delay), attempts=0)
         s.add(row)
         run.executor = "queued"
         s.flush()
