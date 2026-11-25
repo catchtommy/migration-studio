@@ -45,6 +45,20 @@ SCHEMAS: dict[str, dict] = {
                        f"files matching a glob. Returns matching lines as path:line:text, at most {MAX_SEARCH_LINES}.",
         "input_schema": _obj({"pattern": _STR, "glob": _STR}, ["pattern"]),
     },
+    # From the project's code graph (app/codebrain): offered only when the project has one (common.tools_of)
+    "code_callers": {
+        "description": "From the code graph: the code outside a file that calls into it (each caller with the file "
+                       "and lines it is in, and what it calls), and its shared hotspots. Complete where a text "
+                       "search misses calls through interfaces, Spring wiring, iBatis statement ids and JSP links. "
+                       "`path` as in the monolith, e.g. src/main/java/com/acme/loan/LoanService.java.",
+        "input_schema": _obj({"path": _STR}, ["path"]),
+    },
+    "code_feature": {
+        "description": "From the code graph: a feature's code from its entry points down to the SQL and tables, "
+                       "each fact with the file and lines it comes from. `domain` and `feature` are the keys on the "
+                       "Domains page; use it for another domain's feature this one depends on.",
+        "input_schema": _obj({"domain": _STR, "feature": _STR}, ["domain", "feature"]),
+    },
     "write_file": {
         "description": "Create or overwrite a file with the given content. Parent directories are created.",
         "input_schema": _obj({"path": _STR, "content": _STR}, ["path", "content"]),
@@ -328,6 +342,28 @@ class Toolbox:
         body = "\n".join(f"{i:>6}\t{lines[i - 1]}" for i in range(start, end + 1))
         header = f"{path}: lines {start}-{end} of {len(lines)}" if lines else f"{path}: empty file"
         return f"{header}\n{body}"
+
+    def _graph_answer(self, result) -> str:
+        from app.agents.code_facts import render
+        if not result.available:
+            return f"The code graph has no answer: {result.message or 'nothing found'}. Search the code instead."
+        text = render(result)
+        return text or "The code graph found nothing for this."
+
+    def code_callers(self, path: str) -> str:
+        from app import projects
+        from app.codebrain import get_codebrain
+        from app.codebrain.models import FileRef
+        project = projects.current()
+        return self._graph_answer(get_codebrain(project).impact(project, files=[FileRef(repo="", path=path)]))
+
+    def code_feature(self, domain: str, feature: str) -> str:
+        from app import projects
+        from app.codebrain import get_codebrain
+        from app.codebrain.models import FeatureRef
+        project = projects.current()
+        return self._graph_answer(get_codebrain(project).feature_context(project,
+                                                                         FeatureRef(domain=domain, key=feature)))
 
     def search_code(self, pattern: str, glob: str | None = None) -> str:
         args = ["grep", "-n", "-I", "-E", "--untracked", "-e", pattern]

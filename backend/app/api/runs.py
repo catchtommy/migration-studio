@@ -22,8 +22,8 @@ from app.agents.base_agent import DOCS_ROOT
 from app.config import settings
 from app.db.models import Approval, Artifact, AuditEvent, Domain, Question, Run, StageExecution, utcnow
 from app.db.session import emit, emitted, get_db, session_scope
-from app import (agent_store, auth, contracts_store, delivery, discovery_store, document_export, domain_modules,
-                 gate_checklist, projects, repos, run_cleanup, run_workflow, settings_store, workflow_store, workspace)
+from app import (agent_store, auth, code_graph, contracts_store, delivery, discovery_store, document_export,
+                 domain_modules, gate_checklist, projects, repos, run_cleanup, run_workflow, settings_store, workflow_store, workspace)
 from app.auth import CurrentUser, ProjectAccess, project_context, require, require_admin
 from app.domain_store import normalize_inputs
 from app.orchestrator import graph, questions
@@ -357,6 +357,7 @@ def decide(run_id: str, body: Decision, db: Session = Depends(get_db),
             raise HTTPException(422, f"The discovery results can't be recorded: {e}. Edit the file or reject it.")
         if summary:
             emit(run_id, "artifact", summary, gate["gate"])
+            code_graph.schedule()  # the graph learns the approved domains / features
 
     target = (body.target_stage or gate["reviews"][0]) if body.decision == "reject" else None
     gate_checklist.settle(db, run, gate["gate"])

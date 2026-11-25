@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, defer
 
@@ -11,13 +11,22 @@ from app.api.schemas import (
     FeatureIn,
     FeatureListStart, FeatureOut, MoveFeatures, MoveFeaturesIn, OperationDocs, RunOut,
 )
-from app import projects
-from app.auth import CurrentUser, require, require_admin
+from app import code_graph, projects
+from app.auth import CurrentUser, ProjectAccess, project_context, require, require_admin
 from app.db.models import Dependency, Domain, Feature, Run
 from app.db.session import get_db
 from app.domain_store import normalize_inputs
 
-router = APIRouter(prefix="/api/domains")
+def _graph_follows(request: Request, access: ProjectAccess = Depends(project_context)):
+    """After a change to domains or features is saved, the project's code graph is told them again (app/code_graph.py:
+    in the background, and only when the project has a graph). Not reached when the change failed."""
+    project = projects.current()
+    yield
+    if request.method != "GET":
+        code_graph.schedule(project)
+
+
+router = APIRouter(prefix="/api/domains", dependencies=[Depends(_graph_follows)])
 
 
 def _domain_or_404(db: Session, key: str) -> Domain:

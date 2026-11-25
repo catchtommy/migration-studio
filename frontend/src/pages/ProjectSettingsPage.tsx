@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router-dom";
-import { api, getCurrentProject, type ProjectSettings } from "../lib/api";
+import { api, getCurrentProject, type CodeGraphState, type ProjectSettings } from "../lib/api";
 import { useCan, useDomains, useIsAdmin, useWorkflows } from "../lib/hooks";
 import { DangerDialog } from "../components/DangerDialog";
 import { LANGUAGES, useSwitchProject } from "../lib/projectContext";
@@ -325,6 +325,28 @@ function General({ project }: { project: string }) {
         </section>
 
         <section className="space-y-4">
+          <h2 className="font-semibold">Code graph</h2>
+          <p className="text-sm text-subtle">
+            A code graph gives the agents cited facts about the code (call chains down to the SQL and tables, callers, existing APIs) instead of
+            searching for them. Without one, they search the code as before.
+          </p>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Provider">
+              <select className={input} value={(form.codebrain_provider as string) ?? "none"} onChange={(e) => set("codebrain_provider", e.target.value)}>
+                <option value="none">None: agents search the code</option>
+                <option value="http">Code Brain service (HTTP)</option>
+              </select>
+            </Field>
+            {form.codebrain_provider === "http" && (
+              <Field label="Code Brain URL" hint="e.g. http://codebrain:8080. Its token, if it asks for one, is set on the server (STUDIO_CODEBRAIN_TOKEN).">
+                <input className={input} value={(form.codebrain_url as string) ?? ""} onChange={(e) => set("codebrain_url", e.target.value.trim())} />
+              </Field>
+            )}
+          </div>
+          {project === getCurrentProject() && data.settings.codebrain_provider !== "none" && <CodeGraphStatus />}
+        </section>
+
+        <section className="space-y-4">
           <h2 className="font-semibold">Cross-domain integration</h2>
           <p className="text-sm text-subtle">Conventions given to the agents when they design and build cross-domain calls. No secrets are stored here.</p>
           <Field label="Azure Service Bus namespace" hint="e.g. mycompany-migration.servicebus.windows.net">
@@ -405,6 +427,67 @@ function General({ project }: { project: string }) {
       </form>
       {canDelete && <DeleteProject name={data.name} projectKey={project} remove={remove} />}
     </Guarded>
+  );
+}
+
+/** Where the project's code graph stands: each repository's synced commit, and what the last registration of the
+ * domains and features said, with a way to register them now (a project discovered before it had a graph). */
+export function CodeGraphStatus() {
+  const queryClient = useQueryClient();
+  const canManage = useCan("domains.manage");
+  const { data, error } = useQuery({ queryKey: ["codeGraph"], queryFn: api.codeGraph });
+  const connect = useMutation({
+    mutationFn: api.connectCodeGraph,
+    onSuccess: (state: CodeGraphState) => queryClient.setQueryData(["codeGraph"], state),
+  });
+  if (error) return <p className="text-sm text-bad">{(error as Error).message}</p>;
+  if (!data) return <p className="text-sm text-subtle">Loading the code graph…</p>;
+  const report = data.anchors?.report;
+  const unresolved = report?.unresolved ?? [];
+  return (
+    <div className="space-y-3 rounded-md border border-border p-3 text-sm">
+      {data.status && !data.status.available && <p className="text-bad">The code graph didn't answer: {data.status.message}</p>}
+      {data.status?.repos.length ? (
+        <ul className="space-y-1">
+          {data.status.repos.map((r) => (
+            <li key={r.repo_id}>
+              <span className="font-medium">{r.repo_id}</span> <span className="text-subtle">({r.role})</span>:{" "}
+              {r.synced_sha ? <code>{r.synced_sha.slice(0, 10)}</code> : "not indexed yet"} <span className="text-subtle">· {r.status}</span>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        data.status?.available && <p className="text-subtle">No repository is indexed in the code graph yet.</p>
+      )}
+      <div>
+        {report ? (
+          <p>
+            {report.registered} domain and feature anchor(s) registered
+            {unresolved.length ? `; ${unresolved.length} matched no code:` : ", all matched the code."}
+          </p>
+        ) : (
+          <p className="text-subtle">The domains and features haven't been registered with the code graph yet.</p>
+        )}
+        {unresolved.length > 0 && (
+          <ul className="mt-1 max-h-48 list-disc space-y-0.5 overflow-auto pl-5 text-subtle">
+            {unresolved.map((u, i) => (
+              <li key={i}>
+                {u.feature ? `${u.feature.domain} / ${u.feature.key}` : u.domain}: <code>{u.value}</code> ({u.reason})
+              </li>
+            ))}
+          </ul>
+        )}
+        {data.anchors?.error && <p className="mt-1 text-bad">Last registration failed: {data.anchors.error}</p>}
+      </div>
+      {canManage && (
+        <div className="flex items-center gap-3">
+          <button type="button" onClick={() => connect.mutate()} disabled={connect.isPending} className="rounded-md border border-border px-3 py-1.5 text-sm hover:bg-muted disabled:opacity-50">
+            {connect.isPending ? "Registering…" : "Register domains and features now"}
+          </button>
+          {connect.error && <span className="text-bad">{(connect.error as Error).message}</span>}
+        </div>
+      )}
+    </div>
   );
 }
 

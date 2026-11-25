@@ -89,6 +89,13 @@ def _render(result: BrainResult) -> list[str]:
     return lines
 
 
+def render(result: BrainResult) -> str:
+    """An answer of the graph as text (an agent tool's result), cut to the limit."""
+    at = f"Code graph (commit {result.graph_sha[:10]})" if result.graph_sha else "Code graph"
+    text = "\n".join([at + (f": {result.message}" if result.message else ""), *_render(result)])
+    return text if len(text) <= LIMIT else text[:text.rfind("\n", 0, LIMIT)] + "\n(cut for length)"
+
+
 def code_facts_brief(ctx: AgentContext) -> str:
     if ctx.domain == discovery_store.MONOLITH or ctx.operation == discovery_store.FEATURES_OP:
         return ""  # discovery lists the domains and features the graph is anchored on

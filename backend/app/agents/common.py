@@ -412,11 +412,17 @@ CHECK_TOOLS = {"boundary": "check_boundaries", "module_guardrails": "check_modul
                "integration_guardrails": "check_release_guardrails"}
 
 
+CODE_GRAPH_TOOLS = ["code_callers", "code_feature"]
+
+
 def tools_of(ctx: AgentContext) -> list[str]:
     """The tools the agent gets: those enabled on its page (the working tools), and the check tools of its checks."""
     own = [t for t in ctx.config.get("tools") or [] if not t.startswith("check_")]
     checks = [CHECK_TOOLS[c] for c in sorted(required_checks(ctx)) if c in CHECK_TOOLS]
-    return list(dict.fromkeys([*own, *checks]))
+    # With a code graph, an agent that searches the code can also ask the graph (app/codebrain)
+    graph = CODE_GRAPH_TOOLS if "search_code" in own and (ctx.settings.get("codebrain_provider") or "none") != "none" \
+        else []
+    return list(dict.fromkeys([*own, *graph, *checks]))
 
 
 def _tagged(prefix: str, problems: list[str]) -> list[str]:

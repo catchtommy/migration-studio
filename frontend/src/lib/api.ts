@@ -747,6 +747,21 @@ export interface Project {
 
 export type ProjectSettings = Record<string, string | number | boolean>;
 
+/** The project's code graph (app/code_graph.py): its provider, each repository's synced commit, and what the last
+ * registration of the domains and features said (what matched no code). */
+export type CodeGraphRepo = { repo_id: string; role: string; synced_sha: string | null; status: string };
+export type UnresolvedAnchor = { feature: { domain: string; key: string } | null; domain: string | null; value: string; reason: string };
+export type CodeGraphState = {
+  provider: string;
+  url: string;
+  status: { available: boolean; message: string; repos: CodeGraphRepo[]; ui_url: string | null } | null;
+  anchors: {
+    report: { registered: number; unresolved: UnresolvedAnchor[]; graph_sha: string | null } | null;
+    error: string | null;
+    updated_at: string;
+  } | null;
+};
+
 /** A built-in guardrail check and what it enforces (read-only: it lives in code). */
 export type BuiltinGuardrail = { key: string; title: string; description: string; checks: string[] }; // checks: the agent checks it serves
 export type Guardrails = { builtin: BuiltinGuardrail[] };
@@ -1013,6 +1028,8 @@ export const api = {
   updateProject: (key: string, body: { name?: string; description?: string }) => request<ProjectDetail>(`/projects/${key}`, json("PUT", body)),
   deleteProject: (key: string) => request<void>(`/projects/${key}`, { method: "DELETE" }),
   updateProjectSettings: (key: string, values: ProjectSettings) => request<ProjectSettings>(`/projects/${key}/settings`, json("PUT", values)),
+  codeGraph: () => request<CodeGraphState>("/code-graph"),
+  connectCodeGraph: () => request<CodeGraphState>("/code-graph/connect", { method: "POST" }),
   guardrails: () => request<Guardrails>("/guardrails"),
   repository: (key: string) => request<RepositoryStatus>(`/projects/${key}/repository`),
   fetchRepository: (key: string) => request<RepositoryStatus>(`/projects/${key}/repository/fetch`, { method: "POST" }),

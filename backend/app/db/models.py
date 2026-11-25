@@ -174,6 +174,20 @@ class Setting(Base):
     value: Mapped[dict | list | str | int | bool | None] = mapped_column(JSONText)
 
 
+class CodeGraphState(Base):
+    """What the project's code graph (app/code_graph.py) last said about its domains and features: how many it
+    registered and which entry points, packages and tables matched no code. The Studio's own record, kept whichever
+    Code Brain answers."""
+
+    __tablename__ = "code_graph_state"
+
+    project: Mapped[str] = mapped_column(String(64), primary_key=True)
+    provider: Mapped[str] = mapped_column(String(32))
+    report: Mapped[dict | None] = mapped_column(JSONText)  # the AnchorReport, as the contract gives it
+    error: Mapped[str | None] = mapped_column(NonNullText, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, onupdate=utcnow)
+
+
 class Domain(Base):
     """A business domain of the monolith, with the guidance its agents need to find their way around it."""
 
