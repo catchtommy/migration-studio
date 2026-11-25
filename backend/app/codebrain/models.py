@@ -112,6 +112,7 @@ class SyncTicket(BrainResult):
 class RepoSyncState(BaseModel):
     repo_id: str
     role: RepoRole
+    domain: str | None = None  # the domain a service repository serves
     synced_sha: str | None = None
     status: str = "unknown"  # synced | syncing | failed | unknown
 
@@ -126,6 +127,11 @@ class DomainAnchor(BaseModel):
     name: str = ""
     owned_packages: list[str] = Field(default_factory=list)
     owned_tables: list[str] = Field(default_factory=list)
+    # The packages of the domain's modules in the monolith (domain, orchestrator): code in them is "module"
+    module_packages: list[str] = Field(default_factory=list)
+    # Their folders in the monolith (domain_module_dir_pattern, ...): when given, these decide, as the legacy code may
+    # be in a package of the module's name
+    module_paths: list[str] = Field(default_factory=list)
 
 
 class FeatureAnchor(BaseModel):
@@ -147,6 +153,87 @@ class AnchorReport(BrainResult):
 
     registered: int = 0
     unresolved: list[UnresolvedAnchor] = Field(default_factory=list)
+
+
+ModuleState = Literal["active", "deprecated"]
+
+
+class ParityPair(BaseModel):
+    route: str  # e.g. GET /api/loans/{}
+    module: CodeFact
+    service: CodeFact
+
+
+class ParityResult(BrainResult):
+    """A domain module's endpoints (in the monolith) paired with its service's: what parity tests compare and the
+    canary switch routes between, and what one side has that the other doesn't."""
+
+    domain: str = ""
+    pairs: list[ParityPair] = Field(default_factory=list)
+    module_only: list[CodeFact] = Field(default_factory=list)
+    service_only: list[CodeFact] = Field(default_factory=list)
+    module_state: ModuleState | None = None
+
+
+class ModuleStateResult(BrainResult):
+    domain: str = ""
+    module_state: ModuleState | None = None
+
+
+# --- the Code Graph view (contract v1.1) ---------------------------------------------------------------------------
+
+class GraphNode(CodeFact):
+    ref: str  # "<repo_id>:<node id>", valid at the answer's graph_sha
+    fqn: str = ""
+    repo: str = ""
+    domain: str | None = None
+    depth: int | None = None  # a feature's flow: steps from an entry point
+    entry: bool = False
+
+
+class GraphEdge(BaseModel):
+    src: str
+    dst: str
+    kind: str
+    confidence: Literal["high", "low"] = "high"
+
+
+class GraphView(BrainResult):
+    nodes: list[GraphNode] = Field(default_factory=list)
+    edges: list[GraphEdge] = Field(default_factory=list)
+
+
+class DiffFile(BaseModel):
+    path: str
+    types: list[str] = Field(default_factory=list)
+    lifecycle: str | None = None
+
+
+class GraphDiff(BrainResult):
+    repo: str = ""
+    sha_a: str = ""
+    sha_b: str = ""
+    added: list[DiffFile] = Field(default_factory=list)
+    removed: list[DiffFile] = Field(default_factory=list)
+    changed: list[DiffFile] = Field(default_factory=list)
+
+
+class DomainMapResult(BrainResult):
+    domains: list[dict] = Field(default_factory=list)  # {"key", "classes": {lifecycle: count}}
+    links: list[dict] = Field(default_factory=list)  # {"from", "to", "calls"}
+    tables: list[dict] = Field(default_factory=list)  # {"table", "domains"}
+
+
+class SourceResult(BrainResult):
+    repo: str = ""
+    path: str = ""
+    start_line: int = 1
+    lines: list[str] = Field(default_factory=list)
+    truncated: bool = False
+
+
+class ResolveResult(BrainResult):
+    found: dict[str, list[GraphNode]] = Field(default_factory=dict)
 
 
 TaskPack.model_rebuild()

@@ -11,16 +11,18 @@ import { Field, inputClass } from "../components/Field";
 import { EMPTY_INPUTS, InputsEditor } from "../components/InputsEditor";
 import { StatusBadge } from "../components/StatusBadge";
 import { DomainAvatar } from "../components/DomainAvatar";
+import { ModuleParity } from "../components/ModuleParity";
 import { DomainFeatures } from "./DomainFeatures";
 import { Guarded } from "../components/Guarded";
 
-type Tab = "features" | "docs" | "inputs" | "boundary" | "dependencies" | "details";
+type Tab = "features" | "docs" | "inputs" | "boundary" | "dependencies" | "module" | "details";
 const TABS: { key: Tab; label: string }[] = [
   { key: "features", label: "Features" },
   { key: "docs", label: "Documentation" },
   { key: "inputs", label: "Agent inputs" },
   { key: "boundary", label: "Boundary" },
   { key: "dependencies", label: "Dependencies" },
+  { key: "module", label: "Module & service" },
   { key: "details", label: "Details" },
 ];
 
@@ -603,6 +605,7 @@ export function DomainPage() {
       {tab === "inputs" && <AgentInputsTab domain={domain} />}
       {tab === "boundary" && <Boundary key={domain.key} domain={domain} />}
       {tab === "dependencies" && <Dependencies domain={domain} />}
+      {tab === "module" && <ModuleParity domain={domain.key} />}
       {tab === "details" && <Details domain={domain} />}
     </div>
   );

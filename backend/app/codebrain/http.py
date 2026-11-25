@@ -11,8 +11,10 @@ import urllib.request
 
 from pydantic import BaseModel, ValidationError
 
-from app.codebrain.models import (AnchorReport, BrainResult, BrainStatus, DomainAnchor, FeatureAnchor, FeaturePack,
-                                  FeatureRef, FileRef, ImpactResult, ReuseResult, SyncTicket, TaskPack)
+from app.codebrain.models import (AnchorReport, BrainResult, BrainStatus, DomainAnchor, DomainMapResult, GraphDiff,
+                                  GraphView, ResolveResult, SourceResult, FeatureAnchor, FeaturePack,
+                                  FeatureRef, FileRef, ImpactResult, ModuleStateResult, ParityResult, ReuseResult,
+                                  SyncTicket, TaskPack)
 
 log = logging.getLogger(__name__)
 
@@ -95,3 +97,48 @@ class HttpCodeBrain:
         body = {"project": project, "domains": [d.model_dump() for d in domains],
                 "features": [f.model_dump() for f in features]}
         return self._call(AnchorReport, "PUT", "/v1/anchors", body=body)
+
+    def parity(self, project: str, domain: str) -> ParityResult:
+        path = f"/v1/domains/{urllib.parse.quote(domain, safe='')}/parity"
+        return self._call(ParityResult, "GET", path, {"project": project}, fallback={"domain": domain})
+
+    def set_module_state(self, project: str, domain: str, state: str) -> ModuleStateResult:
+        path = f"/v1/domains/{urllib.parse.quote(domain, safe='')}/module-state"
+        return self._call(ModuleStateResult, "PUT", path, body={"project": project, "state": state},
+                          fallback={"domain": domain})
+
+    # --- the Code Graph view (contract v1.1) -------------------------------------------------------------------
+    @staticmethod
+    def _csv(values: list[str] | None) -> str | None:
+        return ",".join(values) if values else None
+
+    def search(self, project, q, kinds=None, repo=None, limit=50) -> GraphView:
+        return self._call(GraphView, "GET", "/v1/search", {"project": project, "q": q, "kinds": self._csv(kinds),
+                                                            "repo": repo, "limit": limit})
+
+    def neighbors(self, project, ref, direction="both", kinds=None, hops=1, sha=None) -> GraphView:
+        return self._call(GraphView, "GET", "/v1/neighbors", {"project": project, "ref": ref, "direction": direction,
+                                                               "kinds": self._csv(kinds), "hops": hops, "sha": sha})
+
+    def subgraph(self, project, feature, sha=None) -> GraphView:
+        path = "/v1/features/{}/{}/subgraph".format(*(urllib.parse.quote(p, safe="") for p in (feature.domain,
+                                                                                               feature.key)))
+        return self._call(GraphView, "GET", path, {"project": project, "sha": sha})
+
+    def path(self, project, src, dst, max_hops=8, kinds=None, undirected=False) -> GraphView:
+        return self._call(GraphView, "GET", "/v1/path", {"project": project, "src": src, "dst": dst,
+                                                          "max_hops": max_hops, "kinds": self._csv(kinds),
+                                                          "undirected": str(undirected).lower()})
+
+    def diff(self, project, repo, sha_a, sha_b) -> GraphDiff:
+        return self._call(GraphDiff, "GET", "/v1/diff", {"project": project, "repo": repo, "sha_a": sha_a,
+                                                          "sha_b": sha_b})
+
+    def domain_map(self, project) -> DomainMapResult:
+        return self._call(DomainMapResult, "GET", "/v1/domain-map", {"project": project})
+
+    def source(self, project, ref) -> SourceResult:
+        return self._call(SourceResult, "GET", "/v1/source", {"project": project, "ref": ref})
+
+    def resolve(self, project, names, sha=None) -> ResolveResult:
+        return self._call(ResolveResult, "POST", "/v1/resolve", body={"project": project, "names": names, "sha": sha})

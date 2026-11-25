@@ -5,8 +5,10 @@ the workflow (contracts/codebrain/v1/openapi.yaml is the same contract over HTTP
 
 from typing import Protocol, runtime_checkable
 
-from app.codebrain.models import (AnchorReport, BrainStatus, DomainAnchor, FeatureAnchor, FeaturePack, FeatureRef,
-                                  FileRef, ImpactResult, ReuseResult, SyncTicket, TaskPack)
+from app.codebrain.models import (AnchorReport, BrainStatus, DomainAnchor, DomainMapResult, GraphDiff, GraphView,
+                                  ResolveResult, SourceResult, FeatureAnchor, FeaturePack, FeatureRef,
+                                  FileRef, ImpactResult, ModuleState, ModuleStateResult, ParityResult, ReuseResult,
+                                  SyncTicket, TaskPack)
 
 
 @runtime_checkable
@@ -44,4 +46,41 @@ class CodeBrain(Protocol):
                          features: list[FeatureAnchor]) -> AnchorReport:
         """Tell the graph the project's domains and features (after discovery, a feature move, or when connecting
         a project discovered before). Replaces the earlier registration; idempotent."""
+        ...
+
+    def parity(self, project: str, domain: str) -> ParityResult:
+        """The domain module's endpoints paired with its service's (parity tests, the canary switch)."""
+        ...
+
+    def set_module_state(self, project: str, domain: str, state: ModuleState) -> ModuleStateResult:
+        """The domain's module is deprecated (all traffic on its service: code to delete), or active again."""
+        ...
+
+    # --- the Code Graph view (contract v1.1): nodes are named by refs, "<repo_id>:<node id>" ------------------------
+    def search(self, project: str, q: str, kinds: list[str] | None = None, repo: str | None = None,
+               limit: int = 50) -> GraphView:
+        ...
+
+    def neighbors(self, project: str, ref: str, direction: str = "both", kinds: list[str] | None = None,
+                  hops: int = 1, sha: str | None = None) -> GraphView:
+        ...
+
+    def subgraph(self, project: str, feature: FeatureRef, sha: str | None = None) -> GraphView:
+        ...
+
+    def path(self, project: str, src: str, dst: str, max_hops: int = 8, kinds: list[str] | None = None,
+             undirected: bool = False) -> GraphView:
+        ...
+
+    def diff(self, project: str, repo: str, sha_a: str, sha_b: str) -> GraphDiff:
+        ...
+
+    def domain_map(self, project: str) -> DomainMapResult:
+        ...
+
+    def source(self, project: str, ref: str) -> SourceResult:
+        ...
+
+    def resolve(self, project: str, names: list[str], sha: str | None = None) -> ResolveResult:
+        """The code each name in a document points to (trace links)."""
         ...

@@ -594,6 +594,28 @@ Both YAML files are validated before the agent may finish, and again when the ga
 edits. The two discovery agents are ordinary agents: paste your own agent.md into them, or build other discovery
 workflows (*New workflow → Each run covers*). The output stays in the domain's *Documentation* tab.
 
+## Code graph
+
+With a code graph connected (Project settings → Code graph, `services/codebrain` or a third party's answering
+`contracts/codebrain/v1`), the agents get cited code facts instead of searching the code hop by hop, and the
+**Code graph** page shows the indexed code:
+
+- **Explorer**: search any class, method, URL, SQL statement or table; walk forward (what it calls, the SQL, the
+  tables) or back (callers, the URLs and pages that reach it), one or several hops at a time, filtered by edge kind;
+  see a node's source and where it stands (legacy, domain module, service, deprecated); find the shortest path between
+  two nodes. The URL keeps the node, so a reviewer can link it in a gate comment.
+- **Feature flow**: a feature's code from its entry points down to the SQL and tables, as a diagram and a cited list.
+- **Trace**: each requirement, rule and message of a feature's functional specification, from the legacy code that
+  does it (as-is.md) to the module, the service and the tests that cover it (the steps' Functional coverage tables),
+  each name resolved to code by the graph; gaps highlighted.
+- **Domain map**: how much of each domain's code is still legacy, carved into its module, or in its service; the calls
+  between domains and the tables they share.
+- **Changes**: files and types added, changed and removed between two indexed commits (what carving out a module moved).
+- **Sync status**: each repository's synced commit and the domains' anchors.
+
+A domain's page has a **Module & service** tab: its module's endpoints paired with its service's (what the parity tests
+compare and the canary switch routes between), and **Deprecate the module** once all its traffic is on the service.
+
 ## Domains not migrated yet
 
 While a feature migrates, every domain it needs that is still in the monolith is reached through two **temporary

@@ -91,7 +91,10 @@ def test_the_contract_covers_every_port_method():
     spec = yaml.safe_load(CONTRACT.read_text())
     operations = {op["operationId"] for path in spec["paths"].values() for op in path.values()}
     methods = {"feature_context": "featureContext", "task_pack": "taskPack", "impact": "impact",
-               "reuse_check": "reuseCheck", "sync": "sync", "status": "status", "register_anchors": "registerAnchors"}
+               "reuse_check": "reuseCheck", "sync": "sync", "status": "status", "register_anchors": "registerAnchors",
+               "parity": "parity", "set_module_state": "setModuleState", "search": "search",
+               "neighbors": "neighbors", "subgraph": "subgraph", "path": "path", "diff": "diff",
+               "domain_map": "domainMap", "source": "source", "resolve": "resolve"}
     port = {n for n in vars(CodeBrain) if not n.startswith("_") and callable(getattr(CodeBrain, n))}
     assert port == set(methods)
     assert set(methods.values()) <= operations

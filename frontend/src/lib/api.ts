@@ -812,6 +812,118 @@ export type ProjectSettings = Record<string, string | number | boolean | Record<
  * registration of the domains and features said (what matched no code). */
 export type CodeGraphRepo = { repo_id: string; role: string; synced_sha: string | null; status: string };
 export type UnresolvedAnchor = { feature: { domain: string; key: string } | null; domain: string | null; value: string; reason: string };
+/** A fact of the code graph, citing the file and lines (repo, path, lines at a commit) it comes from. */
+export interface GraphFact {
+  kind: string;
+  name: string;
+  summary?: string;
+  confidence?: "high" | "low";
+  lifecycle?: "legacy" | "module" | "service" | "deprecated" | null;
+  citations?: { repo: string; sha: string; path: string; start_line: number; end_line: number }[];
+}
+
+/** A domain's module endpoints (in the monolith) paired with its service's: what parity tests compare. */
+export interface ModuleParity {
+  available: boolean;
+  message: string;
+  domain: string;
+  pairs: { route: string; module: GraphFact; service: GraphFact }[];
+  module_only: GraphFact[];
+  service_only: GraphFact[];
+  module_state: "active" | "deprecated" | null;
+}
+
+/** A node of the code graph as the view shows it: `ref` names it ("<repo>:<id>") at the answer's commit. */
+export interface GraphNode extends GraphFact {
+  ref: string;
+  fqn: string;
+  repo: string;
+  domain?: string | null;
+  depth?: number | null;
+  entry?: boolean;
+}
+
+export interface GraphEdge {
+  src: string;
+  dst: string;
+  kind: string;
+  confidence: "high" | "low";
+}
+
+export interface GraphView {
+  available: boolean;
+  message: string;
+  graph_sha: string | null;
+  nodes: GraphNode[];
+  edges: GraphEdge[];
+}
+
+export interface GraphDiffFile {
+  path: string;
+  types: string[];
+  lifecycle: string | null;
+}
+
+export interface GraphDiff {
+  available: boolean;
+  message: string;
+  repo: string;
+  sha_a: string;
+  sha_b: string;
+  added: GraphDiffFile[];
+  removed: GraphDiffFile[];
+  changed: GraphDiffFile[];
+}
+
+export interface DomainMap {
+  available: boolean;
+  message: string;
+  graph_sha: string | null;
+  domains: { key: string; classes: Partial<Record<"legacy" | "module" | "deprecated" | "service", number>> }[];
+  links: { from: string; to: string; calls: number }[];
+  tables: { table: string; domains: string[] }[];
+}
+
+export interface GraphSource {
+  available: boolean;
+  message: string;
+  repo: string;
+  path: string;
+  start_line: number;
+  lines: string[];
+  truncated: boolean;
+}
+
+export interface TraceEntry {
+  name: string;
+  nodes: GraphNode[] | null; // null: not resolved (no code graph)
+  resolved: boolean;
+}
+
+/** One requirement, rule or message of a feature followed from the legacy code to the tests. */
+export interface TraceItem {
+  id: string;
+  kind: "FR" | "BR" | "MSG" | string;
+  text: string;
+  enforced_in: "ui" | "server" | null;
+  scenarios: string[];
+  legacy: TraceEntry[];
+  module: TraceEntry[];
+  service: TraceEntry[];
+  tests: TraceEntry[];
+  integration: TraceEntry[];
+  gaps: string[];
+}
+
+export interface FeatureTrace {
+  available: boolean;
+  message: string;
+  run_id?: string;
+  graph_sha?: string | null;
+  ran?: string[];
+  items: TraceItem[];
+}
+
 export type CodeGraphState = {
   provider: string;
   url: string;
@@ -1096,6 +1208,25 @@ export const api = {
   updateProjectSettings: (key: string, values: ProjectSettings) => request<ProjectSettings>(`/projects/${key}/settings`, json("PUT", values)),
   codeGraph: () => request<CodeGraphState>("/code-graph"),
   connectCodeGraph: () => request<CodeGraphState>("/code-graph/connect", { method: "POST" }),
+  graphSearch: (q: string, kinds?: string[]) =>
+    request<GraphView>(`/code-graph/view/search?${new URLSearchParams({ q, ...(kinds?.length ? { kinds: kinds.join(",") } : {}) })}`),
+  graphNeighbors: (ref: string, direction: "in" | "out" | "both", hops: number, kinds?: string[]) =>
+    request<GraphView>(
+      `/code-graph/view/neighbors?${new URLSearchParams({ ref, direction, hops: String(hops), ...(kinds?.length ? { kinds: kinds.join(",") } : {}) })}`,
+    ),
+  graphPath: (src: string, dst: string, undirected: boolean) =>
+    request<GraphView>(`/code-graph/view/path?${new URLSearchParams({ src, dst, undirected: String(undirected) })}`),
+  graphFlow: (domain: string, feature: string) =>
+    request<GraphView>(`/code-graph/view/features/${encodeURIComponent(domain)}/${encodeURIComponent(feature)}/flow`),
+  graphTrace: (domain: string, feature: string) =>
+    request<FeatureTrace>(`/code-graph/view/features/${encodeURIComponent(domain)}/${encodeURIComponent(feature)}/trace`),
+  graphDiff: (repo: string, shaA: string, shaB: string) =>
+    request<GraphDiff>(`/code-graph/view/diff?${new URLSearchParams({ repo, sha_a: shaA, sha_b: shaB })}`),
+  graphDomainMap: () => request<DomainMap>("/code-graph/view/domain-map"),
+  graphSource: (ref: string) => request<GraphSource>(`/code-graph/view/source?${new URLSearchParams({ ref })}`),
+  moduleParity: (domain: string) => request<ModuleParity>(`/code-graph/domains/${encodeURIComponent(domain)}/parity`),
+  setModuleState: (domain: string, state: "active" | "deprecated") =>
+    request<{ module_state: string }>(`/code-graph/domains/${encodeURIComponent(domain)}/module-state`, json("PUT", { state })),
   guardrails: () => request<Guardrails>("/guardrails"),
   repository: (key: string) => request<RepositoryStatus>(`/projects/${key}/repository`),
   fetchRepository: (key: string) => request<RepositoryStatus>(`/projects/${key}/repository/fetch`, { method: "POST" }),

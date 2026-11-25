@@ -9,8 +9,8 @@ import json
 from contextlib import contextmanager
 from datetime import UTC, datetime
 
-from sqlalchemy import (ForeignKey, Index, Integer, String, Text, TypeDecorator, UniqueConstraint, create_engine,
-                        event)
+from sqlalchemy import (ForeignKey, Identity, Index, Integer, String, Text, TypeDecorator, UniqueConstraint,
+                        create_engine, event)
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
@@ -44,10 +44,11 @@ class Repo(Base):
     __tablename__ = "cg_repos"
     __table_args__ = (UniqueConstraint("project", "repo_id"),)
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    id: Mapped[int] = mapped_column(Integer, Identity(), primary_key=True)
     project: Mapped[str] = mapped_column(String(64))
     repo_id: Mapped[str] = mapped_column(String(128))
     role: Mapped[str] = mapped_column(String(16))  # monolith | service
+    domain: Mapped[str | None] = mapped_column(String(64))  # the domain a service repository serves, if one
     path: Mapped[str] = mapped_column(String(1024))  # a local clone or mirror the indexer reads commits from
     url: Mapped[str] = mapped_column(String(1024), default="")
     synced_sha: Mapped[str | None] = mapped_column(String(64))  # the latest commit indexed
@@ -61,7 +62,7 @@ class Snapshot(Base):
     __tablename__ = "cg_snapshots"
     __table_args__ = (UniqueConstraint("repo_pk", "sha"),)
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    id: Mapped[int] = mapped_column(Integer, Identity(), primary_key=True)
     repo_pk: Mapped[int] = mapped_column(ForeignKey("cg_repos.id"))
     sha: Mapped[str] = mapped_column(String(64))
     status: Mapped[str] = mapped_column(String(16), default="indexing")  # indexing | ready | failed
@@ -97,7 +98,7 @@ class Node(Base):
     __tablename__ = "cg_nodes"
     __table_args__ = (Index("ix_cg_nodes_blob_kind", "blob_sha", "kind"),)
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    id: Mapped[int] = mapped_column(Integer, Identity(), primary_key=True)
     blob_sha: Mapped[str] = mapped_column(String(64), default="")  # "" for tables
     kind: Mapped[str] = mapped_column(String(16))  # class | interface | enum | method | endpoint | sql | table | module
     fqn: Mapped[str] = mapped_column(String(1024), index=True)
@@ -113,7 +114,7 @@ class Ref(Base):
 
     __tablename__ = "cg_refs"
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    id: Mapped[int] = mapped_column(Integer, Identity(), primary_key=True)
     blob_sha: Mapped[str] = mapped_column(String(64), index=True)
     src_node: Mapped[int] = mapped_column(Integer)
     kind: Mapped[str] = mapped_column(String(16))
@@ -126,7 +127,7 @@ class Edge(Base):
     __tablename__ = "cg_edges"
     __table_args__ = (Index("ix_cg_edges_src", "snapshot_id", "src"), Index("ix_cg_edges_dst", "snapshot_id", "dst"))
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    id: Mapped[int] = mapped_column(Integer, Identity(), primary_key=True)
     snapshot_id: Mapped[int] = mapped_column(Integer)
     src: Mapped[int] = mapped_column(Integer)
     dst: Mapped[int] = mapped_column(Integer)
@@ -143,12 +144,25 @@ class Anchor(Base):
     __tablename__ = "cg_anchors"
     __table_args__ = (Index("ix_cg_anchors_feature", "project", "domain", "feature"),)
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    id: Mapped[int] = mapped_column(Integer, Identity(), primary_key=True)
     project: Mapped[str] = mapped_column(String(64))
     domain: Mapped[str] = mapped_column(String(64))
     feature: Mapped[str | None] = mapped_column(String(128))  # None: the domain's own (packages, tables)
     kind: Mapped[str] = mapped_column(String(16))  # entry_point | table | package
     value: Mapped[str] = mapped_column(String(1024))
+
+
+class DomainState(Base):
+    """Where a domain's migration stands, as the Studio last said: its module in the monolith is "deprecated" once all
+    traffic goes to its service (the module is code to delete, no longer to reuse)."""
+
+    __tablename__ = "cg_domain_states"
+
+    project: Mapped[str] = mapped_column(String(64), primary_key=True)
+    domain: Mapped[str] = mapped_column(String(64), primary_key=True)
+    module: Mapped[str] = mapped_column(String(16), default="active")  # active | deprecated
+    updated_at: Mapped[datetime] = mapped_column(default=utcnow)
+
 
 
 _engine: Engine | None = None
@@ -165,7 +179,8 @@ def engine() -> Engine:
             def _pragmas(conn, _):  # a reader doesn't wait for the indexer's writes
                 conn.execute("PRAGMA journal_mode=WAL")
                 conn.execute("PRAGMA busy_timeout=30000")
-        Base.metadata.create_all(_engine)
+        from codebrain.migrations import upgrade
+        upgrade(_engine)  # the tables, created or brought up to date (codebrain/migrations)
         _sessions = sessionmaker(_engine, expire_on_commit=False)
     return _engine
 

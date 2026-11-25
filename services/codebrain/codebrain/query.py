@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from codebrain import indexer
-from codebrain.db import Anchor, Edge, Manifest, Node, Repo, Snapshot, session
+from codebrain.db import Anchor, DomainState, Edge, Manifest, Node, Repo, Snapshot, session
 
 PROVIDER = "local"
 FORWARD = ("routes_to", "calls", "executes", "reads", "writes", "renders")
@@ -21,6 +21,7 @@ MAX_CALLERS = 200
 WIDELY_USED = 10  # code called from this many classes or more outside a feature is a hotspot, not a caller
 CHUNK = 900  # values per IN list (Oracle takes 1000)
 ORDER = {"view": 0, "endpoint": 0, "class": 1, "interface": 1, "method": 2, "sql": 3, "table": 4}
+TYPES = ("class", "interface", "enum")
 
 
 def _result(available: bool = True, message: str = "", graph_sha: str | None = None, **rest) -> dict:
@@ -42,6 +43,61 @@ class _Graph:
         self.s, self.repo, self.snap = s, repo, snap
         self.blobs = select(Manifest.blob_sha).where(Manifest.snapshot_id == snap.id)
         self._paths: dict[str, str] = {}
+        self._packages: dict[str, str | None] = {}
+        self._modules: list[tuple[str, str, str, bool]] | None = None  # (kind, package or folder, domain, deprecated)
+
+    # --- where code stands in the migration ----------------------------------------------------------------------
+    def package(self, node: Node) -> str | None:
+        """The Java package of a node: its own (a type), or that of the type its file declares (a method, an
+        endpoint). None for XML, JSP and SQL."""
+        if node.kind in TYPES:
+            return (node.attrs or {}).get("package")
+        if node.blob_sha not in self._packages:
+            first = self.s.execute(select(Node).where(Node.blob_sha == node.blob_sha, Node.kind.in_(TYPES))
+                                   .limit(1)).scalar()
+            self._packages[node.blob_sha] = (first.attrs or {}).get("package") if first is not None else None
+        return self._packages[node.blob_sha]
+
+    def modules(self) -> list[tuple[str, str, str, bool]]:
+        """The domain modules in the monolith, (kind, value, domain, deprecated), longest value first: their folders
+        (module_path, e.g. "loan-domain/") and their packages (module_package). A domain whose folders are known is
+        recognised by them only: its legacy code may well be in a package of the same name."""
+        if self._modules is None:
+            states = {d.domain: d.module == "deprecated" for d in self.s.execute(
+                select(DomainState).where(DomainState.project == self.repo.project)).scalars()}
+            rows = list(self.s.execute(select(Anchor).where(
+                Anchor.project == self.repo.project, Anchor.kind.in_(("module_package", "module_path")))).scalars())
+            by_path = {a.domain for a in rows if a.kind == "module_path"}
+            self._modules = sorted(((a.kind, a.value, a.domain, states.get(a.domain, False)) for a in rows
+                                    if a.kind == "module_path" or a.domain not in by_path),
+                                   key=lambda m: -len(m[1]))
+        return self._modules
+
+    def module_of(self, node: Node) -> tuple[str, bool] | None:
+        """(domain, deprecated) of the domain module a monolith node is in, or None (legacy code)."""
+        if self.repo.role != "monolith" or not self.modules():
+            return None
+        path = self.path(node.blob_sha) if node.blob_sha else None
+        package = None
+        for kind, value, domain, deprecated in self.modules():
+            if kind == "module_path":
+                if path and path.startswith(value):
+                    return domain, deprecated
+                continue
+            package = package or self.package(node)
+            if package and (package == value or package.startswith(value + ".")):
+                return domain, deprecated
+        return None
+
+    def lifecycle(self, node: Node) -> str:
+        """legacy (the monolith's own code), module (a domain module carved out in the monolith, the canary),
+        deprecated (a module all traffic has left: code to delete) or service (a migrated service)."""
+        if self.repo.role == "service":
+            return "service"
+        module = self.module_of(node)
+        if module is None:
+            return "legacy"
+        return "deprecated" if module[1] else "module"
 
     def nodes(self, *where) -> list[Node]:
         return list(self.s.execute(select(Node).where(Node.blob_sha.in_(self.blobs), *where)).scalars())
@@ -158,7 +214,7 @@ def _slice(g: _Graph, starts: list[Node]) -> tuple[dict[int, Node], dict[int, in
 
 def _fact(g: _Graph, n: Node, confidence: str = "high", summary: str = "", kind: str | None = None) -> dict:
     return {"kind": kind or n.kind, "name": n.name if n.kind != "endpoint" else n.fqn, "summary": summary,
-            "confidence": confidence, "lifecycle": "legacy" if g.repo.role == "monolith" else "service",
+            "confidence": confidence, "lifecycle": g.lifecycle(n),
             "citations": g.citation(n)}
 
 
@@ -264,8 +320,16 @@ def impact(project: str, feature: dict | None = None, files: list[dict] | None =
             nodes, _, _, edges = _slice(g, _entry(g, starts))
             code = {nid for nid, n in nodes.items() if n.kind != "table"}
             inside_total += len(code)
-            for path in sorted({g.path(n.blob_sha) for nid, n in nodes.items() if nid in code} - {None}):
-                out_files.append({"repo": g.repo.repo_id, "path": path, "reason": "in the feature's code"})
+            reasons: dict[str, str] = {}
+            for nid in code:
+                path = g.path(nodes[nid].blob_sha)
+                if path and path not in reasons:
+                    state = g.lifecycle(nodes[nid])
+                    reasons[path] = {"module": "in the feature's code (its domain module)",
+                                     "deprecated": "in a deprecated module: to delete, not to change"}.get(
+                        state, "in the feature's code")
+            for path in sorted(reasons):
+                out_files.append({"repo": g.repo.repo_id, "path": path, "reason": reasons[path]})
             incoming = [e for e in g.edges(code, CALLED_BY, reverse=True) if e.src not in nodes]
             sources = g.by_id({e.src for e in incoming})
             outside_total += len({e.src for e in incoming})
@@ -308,23 +372,106 @@ def impact(project: str, feature: dict | None = None, files: list[dict] | None =
                        callers=callers + tables, hotspots=hotspots, readiness=readiness)
 
 
+def _words(text: str) -> set[str]:
+    return {w for w in "".join(c if c.isalnum() else " " for c in text.lower()).split() if len(w) > 2}
+
+
 def reuse_check(project: str, capability: str, domain: str | None = None) -> dict:
-    """Endpoints of the migrated services that look like the capability (its words in their path or handler), and
-    every endpoint of the domain's own services."""
-    words = {w for w in "".join(c if c.isalnum() else " " for c in capability.lower()).split() if len(w) > 2}
+    """APIs that already exist in the migrated code and look like the capability (its words in their path or
+    handler), and every API of the domain's own: the services' endpoints, and the endpoints of the domain modules
+    carved out in the monolith (not of a deprecated one: that is code to delete)."""
+    words = _words(capability)
     with session() as s:
-        graphs, _ = _graphs(s, project, "service")
-        if not graphs:
-            return _result(True, "No migrated service is indexed yet", apis=[])
-        apis = []
-        for g in graphs:
-            own = bool(domain) and domain.lower() in g.repo.repo_id.lower()
+        services, _ = _graphs(s, project, "service")
+        monoliths, _ = _graphs(s, project, "monolith")
+        apis, sha = [], None
+        for g in services:
+            serves = g.repo.domain or (domain if domain and domain.lower() in g.repo.repo_id.lower() else None)
+            own = bool(domain) and serves == domain
             for n in g.nodes(Node.kind == "endpoint"):
                 text = f"{n.fqn} {(n.attrs or {}).get('handler', '')}".lower()
                 if own or any(w in text for w in words):
-                    apis.append({"name": n.fqn, "domain": domain if own else None, "kind": "rest",
-                                 "lifecycle": "service", "citations": g.citation(n)})
-        return _result(True, "", graphs[0].snap.sha, apis=apis)
+                    apis.append({"name": n.fqn, "domain": serves, "kind": "rest", "lifecycle": "service",
+                                 "citations": g.citation(n)})
+            sha = sha or g.snap.sha
+        for g in monoliths:
+            if not g.modules():
+                continue
+            for n in g.nodes(Node.kind == "endpoint"):
+                module = g.module_of(n)
+                if module is None or module[1]:
+                    continue
+                text = f"{n.fqn} {(n.attrs or {}).get('handler', '')}".lower()
+                if module[0] == domain or any(w in text for w in words):
+                    apis.append({"name": n.fqn, "domain": module[0], "kind": "rest", "lifecycle": "module",
+                                 "citations": g.citation(n)})
+            sha = sha or g.snap.sha
+        if not services and not any(g.modules() for g in monoliths):
+            return _result(True, "No migrated service or domain module is indexed yet", apis=[])
+        return _result(True, "", sha, apis=apis)
+
+
+def _route(n: Node) -> tuple[str, str]:
+    """An endpoint as (verb, path) to compare a module's with a service's: path variables named alike
+    ({id}, {loanId} → {}), no trailing slash, no context path before /api."""
+    attrs = n.attrs or {}
+    path = attrs.get("path") or n.name
+    path = "/".join("{}" if p.startswith("{") else p for p in path.rstrip("/").split("/")) or "/"
+    return (attrs.get("verb") or "").upper(), path.lower()
+
+
+def parity(project: str, domain: str) -> dict:
+    """The domain's module endpoints (in the monolith) paired with its service's (same verb and path): what the
+    parity tests compare and the canary switch routes between, and what one side has that the other doesn't."""
+    with session() as s:
+        monoliths, _ = _graphs(s, project, "monolith")
+        services, _ = _graphs(s, project, "service")
+        module: dict[tuple[str, str], dict] = {}
+        for g in monoliths:
+            for n in g.nodes(Node.kind == "endpoint"):
+                found = g.module_of(n)
+                if found and found[0] == domain:
+                    module.setdefault(_route(n), _fact(g, n))
+        service: dict[tuple[str, str], dict] = {}
+        for g in services:
+            if g.repo.domain and g.repo.domain != domain:
+                continue
+            if not g.repo.domain and domain.lower() not in g.repo.repo_id.lower():
+                continue
+            for n in g.nodes(Node.kind == "endpoint"):
+                service.setdefault(_route(n), _fact(g, n))
+
+        def loose(route):  # a verb one side doesn't say (XML-mapped, Struts) matches any
+            return route[1]
+
+        pairs, module_only = [], []
+        unmatched = dict(service)
+        for route, fact in module.items():
+            other = unmatched.pop(route, None)
+            if other is None and not route[0]:
+                other = next((unmatched.pop(r) for r in list(unmatched) if loose(r) == loose(route)), None)
+            if other is not None:
+                pairs.append({"route": f"{route[0] + ' ' if route[0] else ''}{route[1]}", "module": fact,
+                              "service": other})
+            else:
+                module_only.append(fact)
+        state = s.get(DomainState, (project, domain))
+        sha = (monoliths[0].snap.sha if monoliths else services[0].snap.sha if services else None)
+        message = "" if module or service else f"No endpoints of {domain}'s module or service are indexed yet"
+        return _result(bool(module or service), message, sha, domain=domain, pairs=pairs, module_only=module_only,
+                       service_only=list(unmatched.values()),
+                       module_state=state.module if state is not None else "active")
+
+
+def set_module_state(project: str, domain: str, state: str) -> dict:
+    """The Studio says a domain's module is deprecated (all traffic on its service) or active again."""
+    if state not in ("active", "deprecated"):
+        return _result(False, "state is active or deprecated", domain=domain, module_state=None)
+    with session() as s:
+        row = s.get(DomainState, (project, domain)) or DomainState(project=project, domain=domain)
+        row.module = state
+        s.add(row)
+    return _result(True, "", domain=domain, module_state=state)
 
 
 def task_pack(project: str, run_id: str, stage: str, feature: dict, sha: str | None = None) -> dict:
@@ -348,6 +495,10 @@ def register_anchors(project: str, domains: list[dict], features: list[dict]) ->
                      for p in d.get("owned_packages") or []]
             rows += [Anchor(project=project, domain=d["key"], feature=None, kind="table", value=t.upper())
                      for t in d.get("owned_tables") or []]
+            rows += [Anchor(project=project, domain=d["key"], feature=None, kind="module_package", value=p)
+                     for p in d.get("module_packages") or []]
+            rows += [Anchor(project=project, domain=d["key"], feature=None, kind="module_path",
+                            value=p.strip("/") + "/") for p in d.get("module_paths") or [] if p.strip("/")]
         for f in features:
             ref = f["feature"]
             rows += [Anchor(project=project, domain=ref["domain"], feature=ref["key"], kind="entry_point", value=v)
@@ -414,7 +565,8 @@ def sync(project: str, repo_id: str, sha: str, wait: bool = False) -> dict:
 
 def status(project: str) -> dict:
     with session() as s:
-        repos = [{"repo_id": r.repo_id, "role": r.role, "synced_sha": r.synced_sha, "status": r.sync_status}
+        repos = [{"repo_id": r.repo_id, "role": r.role, "domain": r.domain, "synced_sha": r.synced_sha,
+                  "status": r.sync_status}
                  for r in s.execute(select(Repo).where(Repo.project == project)).scalars()]
     return _result(bool(repos), "" if repos else "No repositories are registered for this project", repos=repos,
                    ui_url=None)

@@ -206,7 +206,13 @@ def database(tmp_path, monkeypatch):
     monkeypatch.delenv("CODEBRAIN_TOKEN", raising=False)
     db.reset()
     if url:
-        db.Base.metadata.drop_all(db.engine())
+        from sqlalchemy import text
+        engine = db.engine()
+        db.Base.metadata.drop_all(engine)
+        from sqlalchemy import inspect
+        if "cg_alembic_version" in inspect(engine).get_table_names():
+            with engine.begin() as conn:
+                conn.execute(text("DROP TABLE cg_alembic_version"))
         db.reset()
     yield
     db.reset()

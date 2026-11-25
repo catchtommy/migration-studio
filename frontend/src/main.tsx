@@ -13,6 +13,7 @@ import { LogoMark } from "./components/icons";
 import { AgentsPage } from "./pages/AgentsPage";
 import { Dashboard } from "./pages/Dashboard";
 import { DomainPage } from "./pages/DomainPage";
+import { CodeGraphPage } from "./pages/CodeGraphPage";
 import { DomainsPage } from "./pages/DomainsPage";
 import { FeaturePage } from "./pages/FeaturePage";
 import { ContractsPage } from "./pages/ContractsPage";
@@ -221,6 +222,9 @@ function Shell({ user, project, projects, sqlite, onSwitch }: { user: Me; projec
             <NavLink to="/contracts" className={navLink}>
               Contracts
             </NavLink>
+            <NavLink to="/code-graph" className={navLink}>
+              Code graph
+            </NavLink>
             {can("agents.manage") && (
               <NavLink to="/agents" className={navLink}>
                 Agents
@@ -257,6 +261,7 @@ function Shell({ user, project, projects, sqlite, onSwitch }: { user: Me; projec
           {can("workflows.manage") && <Route path="/workflows" element={<WorkflowsPage />} />}
           {can("workflows.manage") && <Route path="/workflows/:workflowKey" element={<WorkflowsPage />} />}
           <Route path="/contracts" element={<ContractsPage />} />
+          <Route path="/code-graph" element={<CodeGraphPage />} />
           {can("agents.manage") && <Route path="/agents" element={<AgentsPage />} />}
           {can("agents.manage") && <Route path="/agents/:agentKey" element={<AgentsPage />} />}
           <Route path="/projects" element={<ProjectsPage />} />

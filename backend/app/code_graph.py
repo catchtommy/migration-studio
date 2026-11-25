@@ -35,7 +35,8 @@ def anchors(project: str) -> tuple[list[DomainAnchor], list[FeatureAnchor]]:
     """The project's domains and features as the graph is told them."""
     with session_scope() as s:
         domains = [DomainAnchor(key=d.key, name=d.name or "", owned_packages=list(d.owned_packages or []),
-                                owned_tables=list(d.owned_tables or []))
+                                owned_tables=list(d.owned_tables or []), module_packages=_module_packages(project, d.key),
+                                module_paths=_module_paths(project, d.key))
                    for d in s.scalars(select(Domain).where(Domain.project == project)) if d.key not in RESERVED]
         keys = {d.key for d in domains}
         features = [FeatureAnchor(feature=FeatureRef(domain=f.domain, key=f.key), name=f.name or "",
@@ -43,6 +44,22 @@ def anchors(project: str) -> tuple[list[DomainAnchor], list[FeatureAnchor]]:
                                   tables=[str(t) for t in f.tables or []])
                     for f in s.scalars(select(Feature).where(Feature.project == project)) if f.domain in keys]
     return domains, features
+
+
+def _module_packages(project: str, domain: str) -> list[str]:
+    """The packages of the domain's two modules in the monolith (app/domain_modules.py): code in them is the domain
+    module the canary runs, not legacy code."""
+    from app import domain_modules
+
+    return [p for p in (domain_modules.base_package(project, domain, kind) for kind in ("domain", "orchestrator"))
+            if p]
+
+
+def _module_paths(project: str, domain: str) -> list[str]:
+    """The folders of the domain's two modules in the monolith: what tells module code from legacy code."""
+    from app import domain_modules
+
+    return [domain_modules.pattern_path(project, kind, domain) for kind in ("domain", "orchestrator")]
 
 
 def register(project: str) -> AnchorReport | None:

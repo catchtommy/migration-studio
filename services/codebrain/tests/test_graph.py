@@ -145,7 +145,7 @@ public class AdminController {
     second = query.sync(P, "monolith", sha, wait=True)
     assert second["accepted"]
     status = query.status(P)["repos"][0]
-    assert status == {"repo_id": "monolith", "role": "monolith", "synced_sha": sha, "status": "synced"}
+    assert status == {"repo_id": "monolith", "role": "monolith", "domain": None, "synced_sha": sha, "status": "synced"}
     _anchor(["/loan/create.do"])
     now = {c["name"]: c["summary"] for c in query.impact(P, feature=CREATE)["callers"]}
     assert now["AdminController.touch"] == "calls LoanService.create, LoanServiceImpl.create"

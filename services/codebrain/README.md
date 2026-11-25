@@ -24,6 +24,47 @@ Then point the Studio at it: project settings `codebrain_provider=http`, `codebr
 `STUDIO_CODEBRAIN_TOKEN` in the backend's environment when a token is set. CI calls `POST /v1/sync` with the merge
 commit after each merge; only the files that changed are parsed again.
 
+Its tables are created and upgraded by its own migrations (`codebrain/migrations`, version table
+`cg_alembic_version`) when it starts; a database from before migrations is taken as the baseline and upgraded.
+
+**Services and their domains.** Register each migrated service with the domain it serves:
+`repo-add --project default --repo loan-service --role service --domain loan --path ...`.
+
+## Where code stands in a domain's migration
+
+Every fact carries a `lifecycle`:
+
+| lifecycle | what |
+|---|---|
+| `legacy` | the monolith's own code |
+| `module` | a domain module carved out in the monolith (the canary): code in the module folders the Studio sends with the domain's anchors (`module_paths`, from the project's module folder patterns, e.g. `loan-domain/`); for a domain without folders, code in its `module_packages` (`<prefix>.<domain>`). Folders decide when given, as the legacy code may be in a package of the module's name |
+| `service` | a migrated service |
+| `deprecated` | a module whose traffic has all moved to its service: `PUT /v1/domains/{domain}/module-state {"state": "deprecated"}` (the Studio's domain page, Module & service). It is no longer offered for reuse, and impact lists its files as code to delete |
+
+`GET /v1/domains/{domain}/parity` pairs the module's endpoints with the service's by verb and path (path variables
+named alike, `{id}` = `{loanId}`), and lists what only one side has: what the parity tests compare and the canary
+switch routes between. The Studio gives the pairs to the steps that put module and service side by side (Integrate
+monolith, the acceptance tests).
+
+## The Code Graph view
+
+The Studio's Code graph page (Explorer, Feature flow, Trace, Domain map, Changes) asks the v1.1 endpoints:
+`/v1/search`, `/v1/neighbors` (in, out or both, 1 to 6 hops, by edge kind), `/v1/features/{domain}/{key}/subgraph`,
+`/v1/path` (shortest path, as the code runs or either way), `/v1/diff` (files and types added, changed, removed between
+two indexed commits), `/v1/domain-map`, `/v1/source` (the lines a node cites) and `/v1/resolve` (the code each name a
+document gives points to: how the Studio turns its approved documents into trace links). A node is named by a ref,
+`<repo_id>:<node id>`; answers stop at 300 nodes.
+
+## MCP
+
+The same questions as MCP tools (`feature_context`, `impact`, `reuse_check`, `parity`, `status`; all read-only),
+for an IDE assistant or a CLI agent:
+
+```bash
+.venv/bin/python -m codebrain mcp                  # stdio: configure the agent to start this command
+.venv/bin/python -m codebrain mcp --http 8766      # streamable HTTP on 127.0.0.1:8766/mcp (no authentication)
+```
+
 ## Coverage report (to run where the code can't leave)
 
 ```bash
@@ -87,4 +128,9 @@ is `legacy`), and there are no trace links yet.
 ```bash
 .venv/bin/python -m pytest -q                       # SQLite
 CODEBRAIN_TEST_DATABASE_URL='postgresql+psycopg://...?options=-csearch_path%3Dcodebrain_test' .venv/bin/python -m pytest -q
+CODEBRAIN_TEST_DATABASE_URL='oracle+oracledb://codebrain_test:pw@host:1521/?service_name=...' .venv/bin/python -m pytest -q
 ```
+
+Run on SQLite and PostgreSQL. **Not yet run on Oracle** (no Oracle database is reachable from the development
+machine); written for it: identity primary keys, IN lists cut to 900 values, JSON kept as text, no partial indexes.
+Run the suite above against an empty Oracle schema before using one.

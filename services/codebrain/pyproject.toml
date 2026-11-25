@@ -12,6 +12,8 @@ dependencies = [
     "psycopg[binary]>=3.1",
     "fastapi>=0.110",
     "uvicorn>=0.29",
+    "alembic>=1.13",
+    "mcp>=2.3,<3",  # the MCP server (codebrain mcp)
 ]
 
 [project.optional-dependencies]
@@ -26,6 +28,9 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 include = ["codebrain*"]
+
+[tool.setuptools.package-data]
+"codebrain.migrations" = ["script.py.mako"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -14,8 +14,8 @@ import logging
 from app import discovery_store, projects
 from app.agents.base_agent import AgentContext
 from app.codebrain import get_codebrain
-from app.codebrain.models import (BrainResult, CodeFact, FeaturePack, FeatureRef, ImpactResult, ReuseResult,
-                                  TaskPack)
+from app.codebrain.models import (BrainResult, CodeFact, FeaturePack, FeatureRef, ImpactResult, ParityResult,
+                                  ReuseResult, TaskPack)
 
 log = logging.getLogger(__name__)
 
@@ -24,6 +24,9 @@ LIMIT = 40_000  # characters of code facts in the prompt; the agent searches the
 FEATURE_CONTEXT = ("analysis", "as_is_doc", "deep_dive")
 IMPACT = ("dependency_analysis", "domain_dependencies")
 REUSE = ("modulith_design", "linked_domain_contracts", "domain_design", "orchestrator_design", "integration_design")
+# The steps that put the module and its service side by side: the canary switch's call sites, the acceptance suite
+# both must pass
+PARITY = ("monolith_integration", "independent_tests", "service_tests")
 
 INTRO = ("Facts from the code graph about the code this step works on, each with the file and lines it comes from. "
          "Start from them instead of searching the code for what they already say, and read the cited lines before "
@@ -78,6 +81,19 @@ def _render(result: BrainResult) -> list[str]:
         by_kind.setdefault(f.kind, []).append(f)
     for kind, group in by_kind.items():
         lines += [f"### {kind.capitalize()}", *(_fact(f) for f in group)]
+    if isinstance(result, ParityResult):
+        if result.module_state == "deprecated":
+            lines.append("The domain's module in the monolith is deprecated: all traffic is on the service")
+        if result.pairs:
+            lines.append("### The module's endpoints and the service's that replace them (parity: same behaviour)")
+            for p in result.pairs:
+                cites = ", ".join(c.label() for c in [*p.module.citations, *p.service.citations])
+                lines.append(f"- `{p.route}`: module `{p.module.name}` ↔ service `{p.service.name}`"
+                             f"{f' [{cites}]' if cites else ''}")
+        for title, facts in (("In the module only (no service endpoint yet)", result.module_only),
+                             ("In the service only (nothing to compare in the module)", result.service_only)):
+            if facts:
+                lines += [f"### {title}", *(_fact(f) for f in facts)]
     apis = result.apis if isinstance(result, ReuseResult) else result.target_apis if isinstance(result, TaskPack) \
         else []
     if apis:
@@ -113,6 +129,13 @@ def code_facts_brief(ctx: AgentContext) -> str:
         ctx.log(f"Code graph: {result.message}")
         return f"## Code facts\n{result.message}."
     body = _render(result)
+    if ctx.stage in PARITY:
+        try:
+            pairs = get_codebrain(projects.current()).parity(projects.current(), ctx.domain)
+            if pairs.available:
+                body += _render(pairs)
+        except Exception:  # noqa: BLE001 - the step goes on with the rest
+            log.exception("Asking the code graph for %s's parity failed", ctx.domain)
     if not body:
         return ""
     at = f" (commit {result.graph_sha[:10]})" if result.graph_sha else ""

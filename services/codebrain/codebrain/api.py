@@ -5,7 +5,7 @@ import hmac
 from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 
-from codebrain import config, indexer, query
+from codebrain import config, indexer, query, view
 
 app = FastAPI(title="Code Brain", version="1.0.0")
 
@@ -32,6 +32,8 @@ class DomainAnchor(BaseModel):
     name: str = ""
     owned_packages: list[str] = Field(default_factory=list)
     owned_tables: list[str] = Field(default_factory=list)
+    module_packages: list[str] = Field(default_factory=list)  # its modules in the monolith (domain, orchestrator)
+    module_paths: list[str] = Field(default_factory=list)  # their folders in the monolith: these decide when given
 
 
 class FeatureAnchor(BaseModel):
@@ -74,6 +76,12 @@ class RepoIn(BaseModel):
     role: str
     path: str
     url: str = ""
+    domain: str | None = None  # the domain a service repository serves
+
+
+class ModuleStateIn(BaseModel):
+    project: str
+    state: str  # active | deprecated
 
 
 guard = [Depends(authorised)]
@@ -106,6 +114,75 @@ def reuse(project: str, capability: str, domain: str | None = None) -> dict:
     return query.reuse_check(project, capability, domain)
 
 
+@app.get("/v1/domains/{domain}/parity", dependencies=guard)
+def parity(domain: str, project: str) -> dict:
+    return query.parity(project, domain)
+
+
+@app.put("/v1/domains/{domain}/module-state", dependencies=guard)
+def module_state(domain: str, body: ModuleStateIn) -> dict:
+    result = query.set_module_state(body.project, domain, body.state)
+    if not result["available"]:
+        raise HTTPException(422, result["message"])
+    return result
+
+
+# --- the Code Graph view (v1.1) ---------------------------------------------------------------------------------------
+
+class ResolveAsk(BaseModel):
+    project: str
+    names: list[str]
+    sha: str | None = None
+
+
+def _list(value: str | None) -> list[str] | None:
+    return [v for v in (value or "").split(",") if v] or None
+
+
+@app.get("/v1/search", dependencies=guard)
+def search(project: str, q: str, kinds: str | None = None, repo: str | None = None, limit: int = 50) -> dict:
+    return view.search(project, q, _list(kinds), repo, max(1, min(limit, 200)))
+
+
+@app.get("/v1/neighbors", dependencies=guard)
+def neighbors(project: str, ref: str, direction: str = "both", kinds: str | None = None, hops: int = 1,
+              sha: str | None = None) -> dict:
+    if direction not in ("in", "out", "both"):
+        raise HTTPException(422, "direction is in, out or both")
+    return view.neighbors(project, ref, direction, _list(kinds), hops, sha)
+
+
+@app.get("/v1/features/{domain}/{key}/subgraph", dependencies=guard)
+def subgraph(domain: str, key: str, project: str, sha: str | None = None) -> dict:
+    return view.subgraph(project, domain, key, sha)
+
+
+@app.get("/v1/path", dependencies=guard)
+def path(project: str, src: str, dst: str, max_hops: int = 8, kinds: str | None = None,
+         undirected: bool = False) -> dict:
+    return view.path(project, src, dst, max_hops, _list(kinds), undirected)
+
+
+@app.get("/v1/diff", dependencies=guard)
+def diff(project: str, repo: str, sha_a: str, sha_b: str) -> dict:
+    return view.diff(project, repo, sha_a, sha_b)
+
+
+@app.get("/v1/domain-map", dependencies=guard)
+def domain_map(project: str) -> dict:
+    return view.domain_map(project)
+
+
+@app.get("/v1/source", dependencies=guard)
+def source(project: str, ref: str) -> dict:
+    return view.source(project, ref)
+
+
+@app.post("/v1/resolve", dependencies=guard)
+def resolve(body: ResolveAsk) -> dict:
+    return view.resolve(body.project, body.names[:500], body.sha)
+
+
 @app.post("/v1/sync", dependencies=guard, status_code=202)
 def sync(body: SyncAsk) -> dict:
     return query.sync(body.project, body.repo_id, body.sha)
@@ -119,7 +196,7 @@ def status(project: str) -> dict:
 @app.put("/admin/repos", dependencies=guard)
 def add_repo(body: RepoIn) -> dict:
     try:
-        indexer.add_repo(body.project, body.repo_id, body.path, body.role, body.url)
+        indexer.add_repo(body.project, body.repo_id, body.path, body.role, body.url, body.domain)
     except indexer.IndexingError as e:
         raise HTTPException(400, str(e)) from e
     return query.status(body.project)

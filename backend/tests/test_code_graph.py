@@ -58,7 +58,9 @@ def test_changes_to_domains_and_features_reach_the_graph(client, graph):
     assert len(calls) == 1  # the two changes, close together, registered once
     body = calls[-1]["body"]
     assert body["project"] == projects.DEFAULT
-    assert {"key": "cg-loan", "name": "Loans", "owned_packages": [], "owned_tables": []} in body["domains"]
+    assert {"key": "cg-loan", "name": "Loans", "owned_packages": [], "owned_tables": [],
+            "module_packages": ["com.acme.cgloan", "com.acme.orchestrator.cgloan"],
+            "module_paths": ["cg-loan-domain", "cg-loan-orchestrator"]} in body["domains"]
     feature = next(f for f in body["features"] if f["feature"] == {"domain": "cg-loan", "key": "create-loan"})
     assert feature["entry_points"] == ["/loan/create.do", "Gone.go"]
     assert all(d["key"] != "_monolith" for d in body["domains"])
@@ -115,3 +117,45 @@ def test_agents_that_search_code_can_ask_the_graph(client, graph, tmp_path):
     assert "- `Batch.run` (caller): calls LoanService.create [src/LoanController.java:12-30@abcdef0123]" in answer
     assert Stub.seen[-1]["body"]["files"] == [{"repo": "", "path": "src/LoanService.java", "reason": ""}]
     assert "Search the code instead" in box.run("code_feature", {"domain": "loan", "feature": "nope"})  # 404
+
+
+def test_parity_and_deprecating_a_module(client, graph):
+    Stub.answers[("GET", "/v1/domains/loan/parity")] = (200, {**OK, "graph_sha": "abc", "domain": "loan", "pairs": [
+        {"route": "GET /api/loans/{}", "module": {"kind": "endpoint", "name": "GET /api/loans/{id}",
+                                                  "lifecycle": "module", "citations": [CITE]},
+         "service": {"kind": "endpoint", "name": "GET /api/loans/{loanId}", "lifecycle": "service"}}],
+        "module_only": [{"kind": "endpoint", "name": "GET /api/loans/{id}/history", "lifecycle": "module"}],
+        "service_only": [], "module_state": "active"})
+    r = client.get("/api/code-graph/domains/loan/parity").json()
+    assert r["pairs"][0]["route"] == "GET /api/loans/{}" and r["module_only"][0]["name"].endswith("/history")
+
+    Stub.answers[("PUT", "/v1/domains/loan/module-state")] = (200, {**OK, "domain": "loan",
+                                                                    "module_state": "deprecated"})
+    r = client.put("/api/code-graph/domains/loan/module-state", json={"state": "deprecated"})
+    assert r.status_code == 200 and r.json()["module_state"] == "deprecated"
+    assert Stub.seen[-1]["body"] == {"project": projects.DEFAULT, "state": "deprecated"}
+    assert client.put("/api/code-graph/domains/loan/module-state", json={"state": "gone"}).status_code == 422
+    Stub.answers[("PUT", "/v1/domains/loan/module-state")] = (500, {"detail": "down"})
+    assert client.put("/api/code-graph/domains/loan/module-state", json={"state": "active"}).status_code == 502
+
+
+def test_steps_that_compare_module_and_service_get_the_parity_pairs(client, graph, tmp_path):
+    from app.agents.code_facts import code_facts_brief
+    Stub.answers[("POST", "/v1/task-pack")] = (200, {**OK, "graph_sha": "abcdef0123456789", "run_id": "r",
+                                                     "stage": "monolith_integration", "facts": [
+        {"kind": "caller", "name": "Batch.run", "summary": "calls LoanService.create", "citations": [CITE]}]})
+    Stub.answers[("GET", "/v1/domains/loan/parity")] = (200, {**OK, "domain": "loan", "pairs": [
+        {"route": "POST /api/loans", "module": {"kind": "endpoint", "name": "POST /api/loans", "citations": [CITE]},
+         "service": {"kind": "endpoint", "name": "POST /api/loans"}}],
+        "module_only": [], "service_only": [{"kind": "endpoint", "name": "DELETE /api/loans/{loanId}"}],
+        "module_state": "active"})
+    logs = []
+    ctx = SimpleNamespace(domain="loan", operation="create", settings={"codebrain_provider": "http"},
+                          stage="monolith_integration", stage_def=SimpleNamespace(code={"repository": ""}),
+                          legacy=None, monolith_sha=None, base_sha=None, code_dir=".", run_id="r", log=logs.append)
+    brief = code_facts_brief(ctx)
+    assert "- `Batch.run` (caller)" in brief
+    assert "- `POST /api/loans`: module `POST /api/loans` ↔ service `POST /api/loans`" in brief
+    assert "### In the service only (nothing to compare in the module)" in brief and "DELETE /api/loans" in brief
+    ctx.stage = "modular_monolith"
+    assert "parity" not in code_facts_brief(ctx)

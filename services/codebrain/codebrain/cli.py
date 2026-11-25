@@ -18,6 +18,7 @@ def main(argv: list[str] | None = None) -> None:
     add.add_argument("--project", required=True)
     add.add_argument("--repo", required=True, help="its id, as CI and the Studio name it")
     add.add_argument("--role", required=True, choices=("monolith", "service"))
+    add.add_argument("--domain", default=None, help="the domain a service repository serves")
     add.add_argument("--path", required=True, help="a local clone or mirror")
     add.add_argument("--url", default="")
     idx = sub.add_parser("index", help="index a repository at a commit, branch or tag")
@@ -34,12 +35,14 @@ def main(argv: list[str] | None = None) -> None:
     serve = sub.add_parser("serve", help="answer contracts/codebrain/v1 over HTTP")
     serve.add_argument("--host", default="0.0.0.0")
     serve.add_argument("--port", type=int, default=8080)
+    mcp = sub.add_parser("mcp", help="answer the same questions as MCP tools (stdio, or HTTP on 127.0.0.1)")
+    mcp.add_argument("--http", type=int, default=None, metavar="PORT", help="streamable HTTP on this local port")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
     from codebrain import indexer
     if args.command == "repo-add":
-        indexer.add_repo(args.project, args.repo, args.path, args.role, args.url)
+        indexer.add_repo(args.project, args.repo, args.path, args.role, args.url, args.domain)
         print(f"Registered {args.repo} ({args.role}) in {args.project}")
     elif args.command == "index":
         print(json.dumps(indexer.index(args.project, args.repo, args.ref), indent=2))
@@ -47,6 +50,9 @@ def main(argv: list[str] | None = None) -> None:
         from codebrain import report
         result = report.build(args.project, args.repo, args.ref, names=args.names)
         print(json.dumps(result, indent=2) if args.json else report.text(result))
+    elif args.command == "mcp":
+        from codebrain import mcp_server
+        mcp_server.run(args.http)
     else:
         import uvicorn
         uvicorn.run("codebrain.api:app", host=args.host, port=args.port)

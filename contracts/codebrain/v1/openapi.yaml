@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Migration Studio Code Brain contract
-  version: 1.0.0-draft
+  version: 1.1.0-draft
   description: |
     The contract between Migration Studio and any Code Brain (code graph service): our own local one or a
     third party's. The Studio reaches a Code Brain only through this contract (backend/app/codebrain/port.py
@@ -119,7 +119,133 @@ paths:
       parameters: [{$ref: '#/components/parameters/Project'}]
       responses:
         '200': {description: Status, content: {application/json: {schema: {$ref: '#/components/schemas/BrainStatus'}}}}
-  # The Code Graph view's endpoints (/v1/subgraph, /v1/search, /v1/neighbors, /v1/path, /v1/diff) are added in v1.1.
+  /v1/domains/{domain}/parity:
+    get:
+      summary: The domain module's endpoints (in the monolith) paired with its service's, and what one side lacks
+      description: |
+        What parity tests compare and the canary switch routes between. Endpoints pair by verb and path, path
+        variables named alike ({id} and {loanId} match); an endpoint without a verb (XML-mapped) matches any verb.
+      operationId: parity
+      parameters:
+        - {name: domain, in: path, required: true, schema: {type: string}}
+        - {$ref: '#/components/parameters/Project'}
+      responses:
+        '200': {description: Pairs, content: {application/json: {schema: {$ref: '#/components/schemas/ParityResult'}}}}
+  /v1/domains/{domain}/module-state:
+    put:
+      summary: Say a domain's module in the monolith is deprecated (all traffic on its service), or active again
+      description: |
+        A deprecated module's code is no longer offered for reuse; impact lists its files as code to delete, and
+        facts about it carry lifecycle=deprecated.
+      operationId: setModuleState
+      parameters: [{name: domain, in: path, required: true, schema: {type: string}}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [project, state]
+              properties:
+                project: {type: string}
+                state: {type: string, enum: [active, deprecated]}
+      responses:
+        '200': {description: Recorded, content: {application/json: {schema: {$ref: '#/components/schemas/ModuleState'}}}}
+  # --- v1.1: the Code Graph view. A node is named by a ref, "<repo_id>:<node id>", valid at the answer's graph_sha. ---
+  /v1/search:
+    get:
+      summary: Nodes whose name or full name contains q (classes, methods, endpoints, SQL, tables, pages)
+      operationId: search
+      parameters:
+        - {$ref: '#/components/parameters/Project'}
+        - {name: q, in: query, required: true, schema: {type: string, minLength: 2}}
+        - {name: kinds, in: query, required: false, description: comma-separated node kinds, schema: {type: string}}
+        - {name: repo, in: query, required: false, schema: {type: string}}
+        - {name: limit, in: query, required: false, schema: {type: integer, default: 50, maximum: 200}}
+      responses:
+        '200': {description: Nodes, content: {application/json: {schema: {$ref: '#/components/schemas/GraphView'}}}}
+  /v1/neighbors:
+    get:
+      summary: A node and what it reaches (out), what reaches it (in), or both, up to `hops` steps (at most 300 nodes)
+      operationId: neighbors
+      parameters:
+        - {$ref: '#/components/parameters/Project'}
+        - {name: ref, in: query, required: true, schema: {type: string}}
+        - {name: direction, in: query, required: false, schema: {type: string, enum: [in, out, both], default: both}}
+        - {name: kinds, in: query, required: false, description: comma-separated edge kinds, schema: {type: string}}
+        - {name: hops, in: query, required: false, schema: {type: integer, default: 1, maximum: 6}}
+        - {$ref: '#/components/parameters/Sha'}
+      responses:
+        '200': {description: Graph, content: {application/json: {schema: {$ref: '#/components/schemas/GraphView'}}}}
+  /v1/features/{domain}/{key}/subgraph:
+    get:
+      summary: A feature's flow, entry points down to the SQL and tables, as nodes (with depth, entry) and edges
+      operationId: subgraph
+      parameters:
+        - {name: domain, in: path, required: true, schema: {type: string}}
+        - {name: key, in: path, required: true, schema: {type: string}}
+        - {$ref: '#/components/parameters/Project'}
+        - {$ref: '#/components/parameters/Sha'}
+      responses:
+        '200': {description: Graph, content: {application/json: {schema: {$ref: '#/components/schemas/GraphView'}}}}
+  /v1/path:
+    get:
+      summary: The shortest path from src to dst (as the code runs, or either way with undirected)
+      operationId: path
+      parameters:
+        - {$ref: '#/components/parameters/Project'}
+        - {name: src, in: query, required: true, schema: {type: string}}
+        - {name: dst, in: query, required: true, schema: {type: string}}
+        - {name: max_hops, in: query, required: false, schema: {type: integer, default: 8, maximum: 12}}
+        - {name: kinds, in: query, required: false, schema: {type: string}}
+        - {name: undirected, in: query, required: false, schema: {type: boolean, default: false}}
+      responses:
+        '200': {description: Path, content: {application/json: {schema: {$ref: '#/components/schemas/GraphView'}}}}
+  /v1/diff:
+    get:
+      summary: Files added, removed and changed between two indexed commits of a repository, with the types each declares
+      operationId: diff
+      parameters:
+        - {$ref: '#/components/parameters/Project'}
+        - {name: repo, in: query, required: true, schema: {type: string}}
+        - {name: sha_a, in: query, required: true, schema: {type: string}}
+        - {name: sha_b, in: query, required: true, schema: {type: string}}
+      responses:
+        '200': {description: Changes, content: {application/json: {schema: {$ref: '#/components/schemas/GraphDiff'}}}}
+  /v1/domain-map:
+    get:
+      summary: The domains (classes legacy, in their module, deprecated; service endpoints), calls between them, shared tables
+      operationId: domainMap
+      parameters: [{$ref: '#/components/parameters/Project'}]
+      responses:
+        '200': {description: Map, content: {application/json: {schema: {$ref: '#/components/schemas/DomainMap'}}}}
+  /v1/source:
+    get:
+      summary: The source lines a node cites, at the indexed commit
+      operationId: source
+      parameters:
+        - {$ref: '#/components/parameters/Project'}
+        - {name: ref, in: query, required: true, schema: {type: string}}
+      responses:
+        '200': {description: Source, content: {application/json: {schema: {$ref: '#/components/schemas/Source'}}}}
+  /v1/resolve:
+    post:
+      summary: The code each name points to, as documents write names (Class.method, a URL, Mapper.xml#id, a class)
+      description: The Studio resolves the names its approved documents give each rule into trace links.
+      operationId: resolve
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [project, names]
+              properties:
+                project: {type: string}
+                names: {type: array, items: {type: string}, maxItems: 500}
+                sha: {type: string, nullable: true}
+      responses:
+        '200': {description: Found, content: {application/json: {schema: {$ref: '#/components/schemas/Resolved'}}}}
 components:
   securitySchemes:
     serviceToken: {type: http, scheme: bearer}
@@ -223,6 +349,7 @@ components:
       properties:
         repo_id: {type: string}
         role: {type: string, enum: [monolith, service]}
+        domain: {type: string, nullable: true, description: 'The domain a service repository serves'}
         synced_sha: {type: string, nullable: true}
         status: {type: string, description: 'synced | syncing | failed | unknown'}
     BrainStatus:
@@ -240,6 +367,16 @@ components:
         name: {type: string}
         owned_packages: {type: array, items: {type: string}}
         owned_tables: {type: array, items: {type: string}}
+        module_packages:
+          type: array
+          items: {type: string}
+          description: The packages of the domain's modules in the monolith; code in them has lifecycle module
+        module_paths:
+          type: array
+          items: {type: string}
+          description: |
+            The folders of the domain's modules in the monolith (e.g. loan-domain). When given they decide, not the
+            packages: the legacy code may be in a package of the module's name.
     FeatureAnchor:
       type: object
       required: [feature]
@@ -263,3 +400,105 @@ components:
           properties:
             registered: {type: integer}
             unresolved: {type: array, items: {$ref: '#/components/schemas/UnresolvedAnchor'}}
+    ParityPair:
+      type: object
+      required: [route, module, service]
+      properties:
+        route: {type: string, description: 'e.g. GET /api/loans/{}'}
+        module: {$ref: '#/components/schemas/CodeFact'}
+        service: {$ref: '#/components/schemas/CodeFact'}
+    ParityResult:
+      allOf:
+        - $ref: '#/components/schemas/BrainResult'
+        - type: object
+          properties:
+            domain: {type: string}
+            pairs: {type: array, items: {$ref: '#/components/schemas/ParityPair'}}
+            module_only: {type: array, items: {$ref: '#/components/schemas/CodeFact'}}
+            service_only: {type: array, items: {$ref: '#/components/schemas/CodeFact'}}
+            module_state: {type: string, enum: [active, deprecated]}
+    ModuleState:
+      allOf:
+        - $ref: '#/components/schemas/BrainResult'
+        - type: object
+          properties:
+            domain: {type: string}
+            module_state: {type: string, enum: [active, deprecated]}
+    GraphNode:
+      allOf:
+        - $ref: '#/components/schemas/CodeFact'
+        - type: object
+          required: [ref]
+          properties:
+            ref: {type: string, description: '<repo_id>:<node id>'}
+            fqn: {type: string}
+            repo: {type: string}
+            domain: {type: string, nullable: true}
+            depth: {type: integer, description: 'subgraph only: steps from an entry point'}
+            entry: {type: boolean}
+    GraphEdge:
+      type: object
+      required: [src, dst, kind]
+      properties:
+        src: {type: string}
+        dst: {type: string}
+        kind: {type: string}
+        confidence: {type: string, enum: [high, low]}
+    GraphView:
+      allOf:
+        - $ref: '#/components/schemas/BrainResult'
+        - type: object
+          properties:
+            nodes: {type: array, items: {$ref: '#/components/schemas/GraphNode'}}
+            edges: {type: array, items: {$ref: '#/components/schemas/GraphEdge'}}
+    DiffFile:
+      type: object
+      properties:
+        path: {type: string}
+        types: {type: array, items: {type: string}}
+        lifecycle: {type: string, nullable: true}
+    GraphDiff:
+      allOf:
+        - $ref: '#/components/schemas/BrainResult'
+        - type: object
+          properties:
+            repo: {type: string}
+            sha_a: {type: string}
+            sha_b: {type: string}
+            added: {type: array, items: {$ref: '#/components/schemas/DiffFile'}}
+            removed: {type: array, items: {$ref: '#/components/schemas/DiffFile'}}
+            changed: {type: array, items: {$ref: '#/components/schemas/DiffFile'}}
+    DomainMap:
+      allOf:
+        - $ref: '#/components/schemas/BrainResult'
+        - type: object
+          properties:
+            domains:
+              type: array
+              items:
+                type: object
+                properties:
+                  key: {type: string}
+                  classes: {type: object, additionalProperties: {type: integer}, description: 'legacy | module | deprecated | service -> count'}
+            links:
+              type: array
+              items: {type: object, properties: {from: {type: string}, to: {type: string}, calls: {type: integer}}}
+            tables:
+              type: array
+              items: {type: object, properties: {table: {type: string}, domains: {type: array, items: {type: string}}}}
+    Source:
+      allOf:
+        - $ref: '#/components/schemas/BrainResult'
+        - type: object
+          properties:
+            repo: {type: string}
+            path: {type: string}
+            start_line: {type: integer}
+            lines: {type: array, items: {type: string}}
+            truncated: {type: boolean}
+    Resolved:
+      allOf:
+        - $ref: '#/components/schemas/BrainResult'
+        - type: object
+          properties:
+            found: {type: object, additionalProperties: {type: array, items: {$ref: '#/components/schemas/GraphNode'}}}

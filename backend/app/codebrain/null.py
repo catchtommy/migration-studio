@@ -2,8 +2,10 @@
 agents searching the code with their own tools. Also what the Studio falls back to when a connected Code Brain
 can't answer."""
 
-from app.codebrain.models import (AnchorReport, BrainStatus, DomainAnchor, FeatureAnchor, FeaturePack, FeatureRef,
-                                  FileRef, ImpactResult, ReuseResult, SyncTicket, TaskPack)
+from app.codebrain.models import (AnchorReport, BrainStatus, DomainAnchor, DomainMapResult, GraphDiff, GraphView,
+                                  ResolveResult, SourceResult, FeatureAnchor, FeaturePack, FeatureRef,
+                                  FileRef, ImpactResult, ModuleStateResult, ParityResult, ReuseResult, SyncTicket,
+                                  TaskPack)
 
 NAME = "none"
 MESSAGE = "No code graph is connected: the agents search the code themselves"
@@ -42,3 +44,33 @@ class NullCodeBrain:
     def register_anchors(self, project: str, domains: list[DomainAnchor],
                          features: list[FeatureAnchor]) -> AnchorReport:
         return AnchorReport(**self._base(), registered=0)
+
+    def parity(self, project: str, domain: str) -> ParityResult:
+        return ParityResult(**self._base(), domain=domain)
+
+    def set_module_state(self, project: str, domain: str, state: str) -> ModuleStateResult:
+        return ModuleStateResult(**self._base(), domain=domain)
+
+    def search(self, project, q, kinds=None, repo=None, limit=50) -> GraphView:
+        return GraphView(**self._base())
+
+    def neighbors(self, project, ref, direction="both", kinds=None, hops=1, sha=None) -> GraphView:
+        return GraphView(**self._base())
+
+    def subgraph(self, project, feature, sha=None) -> GraphView:
+        return GraphView(**self._base())
+
+    def path(self, project, src, dst, max_hops=8, kinds=None, undirected=False) -> GraphView:
+        return GraphView(**self._base())
+
+    def diff(self, project, repo, sha_a, sha_b) -> GraphDiff:
+        return GraphDiff(**self._base())
+
+    def domain_map(self, project) -> DomainMapResult:
+        return DomainMapResult(**self._base())
+
+    def source(self, project, ref) -> SourceResult:
+        return SourceResult(**self._base())
+
+    def resolve(self, project, names, sha=None) -> ResolveResult:
+        return ResolveResult(**self._base())

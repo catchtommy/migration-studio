@@ -23,15 +23,17 @@ class IndexingError(RuntimeError):
     pass
 
 
-def add_repo(project: str, repo_id: str, path: str, role: str, url: str = "") -> None:
+def add_repo(project: str, repo_id: str, path: str, role: str, url: str = "", domain: str | None = None) -> None:
+    """Register (or update) a repository: the monolith, or a service and the domain it serves."""
     if role not in ("monolith", "service"):
         raise IndexingError("role must be monolith or service")
     with session() as s:
         repo = s.execute(select(Repo).where(Repo.project == project, Repo.repo_id == repo_id)).scalar()
         if repo is None:
-            s.add(Repo(project=project, repo_id=repo_id, path=path, role=role, url=url))
+            s.add(Repo(project=project, repo_id=repo_id, path=path, role=role, url=url, domain=domain or None))
         else:
             repo.path, repo.role, repo.url = path, role, url or repo.url
+            repo.domain = domain or repo.domain
 
 
 def _indexed(s, blobs: list[str]) -> set[str]:
