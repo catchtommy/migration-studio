@@ -32,6 +32,10 @@ class _Snapshot:
         self.sql: dict[str, int] = {}
         self.sql_by_id: dict[str, list[int]] = defaultdict(list)
         self.modules: dict[str, int] = {}
+        self.beans: dict[str, str] = {}  # Spring bean id or name -> class
+        self.views: list[tuple[str, int]] = []  # (path, node) of JSPs
+        self.endpoints: dict[str, list[int]] = defaultdict(list)  # URL path -> endpoints (GET, POST, ...)
+        self.wiring: dict[tuple[str, str], str] = {}  # (class, field) -> class Spring XML wires into it
         for nid, n in self.nodes.items():
             if n.kind in TYPES:
                 self.classes[n.fqn] = nid
@@ -45,6 +49,14 @@ class _Snapshot:
                 self.sql_by_id[n.attrs["id"]].append(nid)
             elif n.kind == "module":
                 self.modules[n.fqn] = nid
+            elif n.kind == "bean":
+                for name in (n.attrs or {}).get("names") or [n.fqn]:
+                    self.beans[name] = (n.attrs or {}).get("class", "")
+            elif n.kind == "view":
+                self.views.append((n.fqn, nid))
+            elif n.kind == "endpoint":
+                path = (n.attrs or {}).get("path") or n.name
+                self.endpoints[path.rstrip("/") or "/"].append(nid)
         # method -> names of methods it looks up by reflection (getMethod("insertList")): what an object passed to
         # it runs, as far as the arguments' types tell
         self.reflects: dict[int, set[str]] = defaultdict(set)
@@ -186,6 +198,11 @@ class _Snapshot:
                     self.implementors[target].append(cls)
                 self.edge(ref.src_node, self.classes[target], ref.kind, ref.line, sure)
         for ref in self.refs:
+            if ref.kind == "wires":
+                self._wires(ref)
+        for ref in self.refs:
+            if ref.kind == "wires":
+                continue
             handler = getattr(self, f"_{ref.kind}", None)
             if handler is not None:
                 handler(ref)
@@ -211,6 +228,15 @@ class _Snapshot:
             sql = self.sql.get(f"{target}.{name}")
             if sql is not None:  # a MyBatis mapper interface: the method runs the statement of the same id
                 self.edge(ref.src_node, sql, "executes", ref.line, sure)
+            wired = self.wiring.get((cls, attrs.get("field"))) if attrs.get("field") else None
+            if wired and wired in self.classes:  # Spring XML says which class this field gets
+                found = self.method(wired, name, arity, attrs.get("args"))
+                if found:
+                    for nid in self.method(target, name, arity, attrs.get("args")):
+                        self.edge(ref.src_node, nid, "calls", ref.line, sure)  # the interface's method too
+                    for nid in found:
+                        self.edge(ref.src_node, nid, "calls", ref.line, sure)
+                    return
             found = self.method(target, name, arity, attrs.get("args"))
             if not found and name == "<init>":  # no constructor written: it creates an instance of the class
                 self.edge(ref.src_node, self.classes[target], "instantiates", ref.line, sure)
@@ -261,12 +287,63 @@ class _Snapshot:
         if "dst" in attrs:  # a Spring mapping: the method it annotates
             self.edge(ref.src_node, attrs["dst"], "routes_to", ref.line)
             return
-        cls = ref.target  # a Struts action: its class's execute method
-        if cls not in self.classes:
-            return
-        handlers = self.method(cls, "execute", 4) or [self.classes[cls]]
+        if attrs.get("bean"):  # a controller mapped in Spring XML: the request-handling methods it has
+            cls = self.beans.get(ref.target, "")
+            if cls not in self.classes:
+                return
+            from codebrain.parse_xml import CONTROLLER_METHODS
+            handlers = [nid for m in CONTROLLER_METHODS for nid in self.methods_in(cls, m)] or [self.classes[cls]]
+        else:  # a Struts action: its class's execute method
+            cls = ref.target
+            if cls not in self.classes:
+                return
+            handlers = self.method(cls, "execute", 4) or [self.classes[cls]]
         for nid in handlers:
             self.edge(ref.src_node, nid, "routes_to", ref.line)
+
+    def methods_in(self, cls: str, name: str) -> list[int]:
+        for c in self.lineage(cls):
+            found = self.methods.get(c, {}).get(name)
+            if found:
+                return [nid for _, nid in found]
+        return []
+
+    def _wires(self, ref: Ref) -> None:
+        """<property name="loanService" ref="loanServiceImpl"/>: the field gets that bean's class."""
+        owner = self.beans.get(self.nodes[ref.src_node].fqn, "")
+        target = self.beans.get(ref.target, "")
+        if owner in self.classes and target in self.classes:
+            prop = (ref.attrs or {}).get("property")
+            if prop:
+                self.wiring[(owner, prop)] = target
+            self.edge(self.classes[owner], self.classes[target], "injects", ref.line)
+
+    def _executes(self, ref: Ref) -> None:
+        dst = (ref.attrs or {}).get("dst")
+        if dst is not None:  # SQL written in the method
+            self.edge(ref.src_node, dst, "executes", ref.line)
+
+    def _renders(self, ref: Ref) -> None:
+        """A page a controller or action shows: a JSP path, or a view name (cart/Cart -> .../cart/Cart.jsp)."""
+        name = ref.target.strip("/")
+        exact = [nid for path, nid in self.views if path.endswith(name)]
+        named = exact or [nid for path, nid in self.views if path.rsplit(".", 1)[0].endswith("/" + name)]
+        for nid in named:
+            self.edge(ref.src_node, nid, "renders", ref.line, "high" if len(named) == 1 else "low")
+
+    def _links_to(self, ref: Ref) -> None:
+        """A URL a page (or a redirect) calls: the endpoints that answer it."""
+        url = ref.target.rstrip("/") or "/"
+        found = self.endpoints.get(url) or self.endpoints.get(url.removesuffix(".do")) or \
+            self.endpoints.get(url + ".do") or []
+        for nid in found:
+            self.edge(ref.src_node, nid, "links_to", ref.line)
+
+    def _includes(self, ref: Ref) -> None:
+        page = ref.target.strip("/")
+        for path, nid in self.views:
+            if path.endswith(page):
+                self.edge(ref.src_node, nid, "includes", ref.line)
 
     def _reads(self, ref: Ref) -> None:
         self.edge(ref.src_node, self.global_node("table", ref.target), "reads", ref.line)

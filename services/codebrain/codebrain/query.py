@@ -12,14 +12,15 @@ from codebrain import indexer
 from codebrain.db import Anchor, Edge, Manifest, Node, Repo, Snapshot, session
 
 PROVIDER = "local"
-FORWARD = ("routes_to", "calls", "executes", "reads", "writes")
-CALLED_BY = ("calls", "routes_to", "executes", "injects", "instantiates")
+FORWARD = ("routes_to", "calls", "executes", "reads", "writes", "renders")
+FROM_A_PAGE = ("links_to", "includes")  # followed from a page the feature starts at, not from pages it reaches
+CALLED_BY = ("calls", "routes_to", "executes", "injects", "instantiates", "links_to", "includes")
 MAX_DEPTH = 8
 MAX_NODES = 400
 MAX_CALLERS = 200
 WIDELY_USED = 10  # code called from this many classes or more outside a feature is a hotspot, not a caller
 CHUNK = 900  # values per IN list (Oracle takes 1000)
-ORDER = {"endpoint": 0, "class": 1, "interface": 1, "method": 2, "sql": 3, "table": 4}
+ORDER = {"view": 0, "endpoint": 0, "class": 1, "interface": 1, "method": 2, "sql": 3, "table": 4}
 
 
 def _result(available: bool = True, message: str = "", graph_sha: str | None = None, **rest) -> dict:
@@ -86,6 +87,8 @@ class _Graph:
             file, _, sid = v.partition("#")
             return [n for n in self.nodes(Node.kind == "sql", Node.name.like(f"%#{sid}"))
                     if n.name == v or (self.path(n.blob_sha) or "").endswith(file)]
+        if v.endswith((".jsp", ".jspf")):
+            return [n for n in self.nodes(Node.kind == "view") if n.fqn.endswith(v.lstrip("/"))]
         if v.endswith(".java"):
             blobs = select(Manifest.blob_sha).where(Manifest.snapshot_id == self.snap.id, Manifest.path.like(f"%{v}"))
             return list(self.s.execute(select(Node).where(Node.blob_sha.in_(blobs),
@@ -136,6 +139,9 @@ def _slice(g: _Graph, starts: list[Node]) -> tuple[dict[int, Node], dict[int, in
         if not frontier or len(nodes) >= MAX_NODES:
             break
         found = g.edges(frontier, FORWARD)
+        pages = [nid for nid in frontier if depth.get(nid) == 0 and nodes[nid].kind == "view"]
+        if pages:  # a feature that starts at a page: the URLs it calls and the pages it includes
+            found += g.edges(pages, FROM_A_PAGE)
         edges += found
         new = [e for e in found if e.dst not in nodes]
         fresh = g.by_id({e.dst for e in new})

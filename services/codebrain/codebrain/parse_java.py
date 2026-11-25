@@ -103,10 +103,33 @@ GENERATED = (b"@mbg.generated", b"MyBatis Generator", b"ibatorgenerated", b"abat
 ACCESSOR = re.compile(r"(get|set|is)[A-Z]\w*")
 
 
+SQL_START = re.compile(r"\s*(select|insert|update|delete|merge|with)\s", re.I)
+
+
+def _literal(n: Node | None, constants: dict[str, str] | None = None) -> str | None:
+    """The text of a string literal, a string constant of the file, or of those joined with +, other operands
+    standing in as ?."""
+    if n is None:
+        return None
+    if n.type == "string_literal":
+        return _text(n)[1:-1]
+    if n.type == "identifier" and constants:
+        return constants.get(_text(n))
+    if n.type == "binary_expression" and _text(n.child_by_field_name("operator")) == "+":
+        left = _literal(n.child_by_field_name("left"), constants)
+        right = _literal(n.child_by_field_name("right"), constants)
+        if left is None and right is None:
+            return None
+        return (left if left is not None else "?") + (right if right is not None else "?")
+    return None
+
+
 class _JavaFile:
     def __init__(self, path: str, content: bytes):
         self.path = path
         self.generated = any(marker in content for marker in GENERATED)  # code a generator wrote (MyBatis, Abator)
+        self.web: set[str] = set()  # controller / action classes
+        self.constants: dict[str, str] = {}  # string fields with a constant value: view names, SQL, statement ids
         self.out = ParsedFile()
         self.package = ""
         self.imports: list[str] = []
@@ -150,6 +173,9 @@ class _JavaFile:
                              for a in _annotations(fmods))
                 for declarator in member.children_by_field_name("declarator"):
                     fields[_text(declarator.child_by_field_name("name"))] = ftype
+                    value = _literal(declarator.child_by_field_name("value"), self.constants)
+                    if ftype == "String" and value is not None:
+                        self.constants[_text(declarator.child_by_field_name("name"))] = value
                 if inject:
                     injected.append((ftype, member.start_point[0] + 1))
         node = self.out.add(ParsedNode(
@@ -158,6 +184,9 @@ class _JavaFile:
             {"package": self.package, "imports": self.imports, "fields": fields,
              "annotations": [_text(a.child_by_field_name("name")) for a in annotations], "path": self.path,
              "generated": self.generated}))
+        names = {_text(a.child_by_field_name("name")).split(".")[-1] for a in annotations}
+        if names & {"Controller", "RestController"} or name.endswith(("Controller", "Action")):
+            self.web.add(fqn)  # its methods' returned view names are pages
         for target in extends:
             self.out.refs.append(ParsedRef(node, "extends", target, decl.start_point[0] + 1))
         for target in implements:
@@ -207,10 +236,12 @@ class _JavaFile:
                                         "path": self.path, "generated": self.generated,
                                         "accessor": self._accessor(name, decl)}))
         modifiers = next((c for c in decl.children if c.type == "modifiers"), None)
+        web = cls in self.web
         for a in _annotations(modifiers):
             mapped = _mapping(a)
             if not mapped:
                 continue
+            web = True
             paths, verb = mapped
             for base in bases:
                 for path in paths:
@@ -222,7 +253,7 @@ class _JavaFile:
                                                    a.start_point[0] + 1, {"local": node}))
         body = decl.child_by_field_name("body")
         if body is not None:
-            self._calls(body, node, locals_, fields)
+            self._calls(body, node, locals_, fields, web, f"{short}.{name}")
 
     @staticmethod
     def _accessor(name: str, decl: Node) -> bool:
@@ -230,10 +261,11 @@ class _JavaFile:
         body = decl.child_by_field_name("body")
         return bool(ACCESSOR.fullmatch(name)) and body is not None and len(body.named_children) <= 1
 
-    def _calls(self, body: Node, src: int, locals_: dict[str, str], fields: dict[str, str]) -> None:
-        stack = [body]
+    def _calls(self, body: Node, src: int, locals_: dict[str, str], fields: dict[str, str], web: bool = False,
+               label: str = "") -> None:
+        stack: list[tuple[Node, str]] = [(body, "")]
         while stack:
-            n = stack.pop()
+            n, parent = stack.pop()
             if n.type == "local_variable_declaration":
                 vtype = _type_name(n.child_by_field_name("type"))
                 for declarator in n.children_by_field_name("declarator"):
@@ -247,7 +279,47 @@ class _JavaFile:
                                                {"recv": "type", "recv_type": created,
                                                 "arity": len(args.named_children) if args is not None else 0,
                                                 "args": _arg_types(args, locals_, fields)}))
-            stack.extend(reversed(n.named_children))
+                view = _literal(args.named_children[0], self.constants) \
+                    if args is not None and args.named_children else None
+                if web and created.rsplit(".", 1)[-1] == "ModelAndView" and view:
+                    self._view(src, view, n)
+            elif n.type == "return_statement" and web and n.named_children \
+                    and _literal(n.named_children[0], self.constants):
+                self._view(src, _literal(n.named_children[0], self.constants), n)
+            elif n.type in ("string_literal", "binary_expression", "identifier") and parent != "concat" \
+                    and parent != "return_statement":
+                sql = _literal(n, self.constants)
+                if sql and SQL_START.match(sql):
+                    self._inline_sql(src, sql, n, label)
+            kind = "concat" if n.type == "binary_expression" and _text(n.child_by_field_name("operator")) == "+" \
+                else n.type
+            stack.extend((c, kind) for c in reversed(n.named_children))
+
+    def _view(self, src: int, name: str, at: Node) -> None:
+        """A view a controller returns: a page, or a redirect/forward to another URL."""
+        line = at.start_point[0] + 1
+        if name.startswith(("redirect:", "forward:")):
+            url = name.split(":", 1)[1].split("?")[0]
+            if url:
+                self.out.refs.append(ParsedRef(src, "links_to", url if url.startswith("/") else "/" + url, line))
+        elif name and " " not in name:
+            self.out.refs.append(ParsedRef(src, "renders", name, line))
+
+    def _inline_sql(self, src: int, sql: str, at: Node, label: str) -> None:
+        """SQL written in Java (JdbcTemplate, a PreparedStatement): a statement of its own, run by the method."""
+        from codebrain.parse_xml import tables
+        line = at.start_point[0] + 1
+        text = " ".join(sql.split())
+        read, written = tables(text)
+        op = text.split(None, 1)[0].lower()
+        node = self.out.add(ParsedNode("sql", f"{self.out.nodes[src].fqn}@{line}", f"{label} SQL:{line}", line,
+                                       at.end_point[0] + 1, {"op": op, "id": f"{label}:{line}", "inline": True,
+                                                             "path": self.path, "sql": text[:2000]}))
+        self.out.refs.append(ParsedRef(src, "executes", text[:200], line, {"local": node}))
+        for table in sorted(read):
+            self.out.refs.append(ParsedRef(node, "reads", table, line))
+        for table in sorted(written):
+            self.out.refs.append(ParsedRef(node, "writes", table, line))
 
     def _receiver(self, obj: Node | None, locals_: dict[str, str], fields: dict[str, str], depth: int = 0) -> dict:
         """What is known of the object a method is called on: itself, its superclass, a declared type, or another
@@ -263,13 +335,14 @@ class _JavaFile:
             if var in locals_:
                 return {"recv": "type", "recv_type": locals_[var]}
             if var in fields:
-                return {"recv": "type", "recv_type": fields[var]}
+                return {"recv": "type", "recv_type": fields[var], "field": var}
             if var[:1].isupper():  # a static call: Util.ok()
                 return {"recv": "type", "recv_type": var}
             return {"recv": "unknown"}
         if obj.type == "field_access" and _text(obj.child_by_field_name("object")) == "this":
             field = _text(obj.child_by_field_name("field"))
-            return {"recv": "type", "recv_type": fields[field]} if field in fields else {"recv": "unknown"}
+            return ({"recv": "type", "recv_type": fields[field], "field": field} if field in fields
+                    else {"recv": "unknown"})
         if obj.type in ("scoped_identifier", "field_access") and _text(obj)[:1].islower() and \
                 _text(obj).split(".")[-1][:1].isupper():  # com.acme.Util.ok()
             return {"recv": "type", "recv_type": _text(obj)}
@@ -291,9 +364,10 @@ class _JavaFile:
         line = n.start_point[0] + 1
         attrs: dict = {"arity": arity, "args": _arg_types(args, locals_, fields),
                        **self._receiver(n.child_by_field_name("object"), locals_, fields)}
-        if name in SQL_BY_ID and args is not None and args.named_children \
-                and args.named_children[0].type == "string_literal":
-            self.out.refs.append(ParsedRef(src, "sql_call", _text(args.named_children[0])[1:-1], line, attrs))
+        statement = _literal(args.named_children[0], self.constants) if args is not None and args.named_children \
+            else None
+        if name in SQL_BY_ID and statement and not SQL_START.match(statement):
+            self.out.refs.append(ParsedRef(src, "sql_call", statement, line, attrs))
             return
         if name in ("getMethod", "getDeclaredMethod") and args is not None and args.named_children \
                 and args.named_children[0].type == "string_literal":  # a method looked up by its name

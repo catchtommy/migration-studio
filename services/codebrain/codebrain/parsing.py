@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 
 # Raised whenever a parser changes what it extracts: files parsed by an older version are parsed again on the next
 # index or sync, so improvements reach the graph without a rebuild.
-PARSER_VERSION = "5"
+PARSER_VERSION = "8"
 
 
 @dataclass
@@ -42,6 +42,8 @@ def language(path: str, head: bytes) -> str | None:
     lower = path.lower()
     if lower.endswith(".java"):
         return "java"
+    if lower.endswith((".jsp", ".jspf", ".tag")):
+        return "jsp"
     if lower.endswith("pom.xml"):
         return "maven"
     if lower.endswith(".xml"):
@@ -51,6 +53,8 @@ def language(path: str, head: bytes) -> str | None:
             return "ibatis"
         if b"<struts-config" in head:
             return "struts"
+        if b"<beans" in head:
+            return "spring"
     return None
 
 
@@ -60,4 +64,5 @@ def parse(lang: str, path: str, content: bytes) -> ParsedFile:
         return parse_java(path, content)
     from codebrain import parse_xml
     return {"mybatis": parse_xml.parse_mapper, "ibatis": parse_xml.parse_mapper, "struts": parse_xml.parse_struts,
-            "maven": parse_xml.parse_pom}[lang](path, content)
+            "spring": parse_xml.parse_spring, "jsp": parse_xml.parse_jsp, "maven": parse_xml.parse_pom}[lang](path,
+                                                                                                           content)

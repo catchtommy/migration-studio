@@ -28,37 +28,45 @@ commit after each merge; only the files that changed are parsed again.
 
 | Files | What becomes graph |
 |---|---|
-| `*.java` (tree-sitter) | classes, methods (parameters, return types), Spring `@*Mapping` endpoints, calls with their receiver's type, `@Autowired` fields, `getMethod("x")` reflection |
-| MyBatis `<mapper>` / iBatis `<sqlMap>` XML | SQL statements and the tables they read and write (sqlglot, Oracle dialect) |
-| `struts-config.xml` | `/x.do` actions to their action class |
+| `*.java` (tree-sitter) | classes, methods (parameters, return types), Spring `@*Mapping` endpoints, calls with their receiver's type, `@Autowired` fields, view names a controller returns (`"cart/Cart"`, `new ModelAndView(VIEW)`, `redirect:`), SQL written in strings (`jdbcTemplate.update("INSERT ..." + ...)`), iBatis calls naming a statement, `getMethod("x")` reflection; string constants of the file stand in wherever a literal would |
+| MyBatis `<mapper>` / iBatis `<sqlMap>` XML | SQL statements, with their `<sql>`/`<include refid>` fragments put in, and the tables they read and write (sqlglot, Oracle dialect) |
+| Spring XML `<beans>` | which bean each `<property ref>` / `<constructor-arg ref>` wires in (it decides the implementation a field gets); controllers mapped by bean name (`<bean name="/x.do">`) or a `SimpleUrlHandlerMapping` |
+| `struts-config.xml` | `/x.do` actions to their action class, and the pages of their `input` and `<forward>`s |
+| `*.jsp`, `*.jspf`, `*.tag` | a page, the URLs its forms, links, `<html:form>`/`<html:link>` tags and scripts call, the pages it includes |
 | `pom.xml` | modules and the libraries they depend on |
 
 Calls are resolved per commit: imports, same package, nested types, declared field/parameter/local types, the
-return type of a chained call, superclasses, an interface's only implementation, overloads by argument types, a
-MyBatis mapper method to its statement, an iBatis call to the statement it names. A guess (a name unique in the code,
-several implementations, reflection) is kept with `confidence: low`.
+return type of a chained call, superclasses, the implementation Spring XML wires into the field, an interface's only
+implementation, overloads by argument types, a MyBatis mapper method to its statement, an iBatis call to the
+statement it names. A guess (a name unique in the code, several implementations, reflection) is kept with
+`confidence: low`. A feature can start at a URL, a controller method, an SQL statement, a class or a page.
 
 Getters, setters and generated code (MyBatis Generator / Abator `Example` classes) stay in the graph but are left out
 of the facts agents get, and code used by 10+ classes outside a feature is reported as a hotspot rather than listing
 its every caller.
 
-## Measured on a stand-in
+## Measured
 
-The real monolith wasn't available, so it was measured on `macrozheng/mall` (Spring MVC + MyBatis, 637 indexed
-files, 524 Java): 
+The bank's monolith can't be cloned outside the bank, so the graph is measured on public code and on a sample in its
+shape:
 
-- Full index: ~7 s on SQLite, ~8 s on PostgreSQL; queries 0.03–0.15 s.
-- 96.4% of calls into the application's own code resolved; 30 of 13,271 edges low confidence. Most misses are Lombok
-  getters/setters (not in the source) and lambda parameters (type not declared).
-- All 246 endpoints routed; all 904 mapper methods linked to their SQL; every statement got its tables.
-- Hand-checked chains: cart add complete and exact; product create complete once reflection
-  (`relateAndInsertList(dao, ...)` → `insertList`) was followed (7 tables, low confidence).
+- **macrozheng/mall** (Spring MVC + MyBatis, 637 indexed files): full index ~7.5 s on SQLite, ~8 s on PostgreSQL;
+  queries 0.03–0.15 s. 96.4% of calls into the application's own code resolved; 30 of 13,271 edges low confidence
+  (misses: Lombok accessors, untyped lambda parameters). All 246 endpoints routed, all 904 mapper methods linked to
+  their SQL. Hand-checked: cart add exact; product create complete once reflection is followed.
+- **mybatis/jpetstore-6** (Spring MVC + MyBatis + JSP, 77 files): 17 of 20 pages link to the endpoints they call;
+  16 of 20 are linked from the controller that renders them (the other 4 are only included); a feature started at
+  `cart/Cart.jsp` reaches the cart and order endpoints down to their tables.
+- **tests/iprompt_sample.py**: Spring 3 XML wiring with two implementations of a service, XML-mapped controllers,
+  iBatis `SqlMapClientDaoSupport` DAOs with `<include>` fragments, Struts actions and forwards, `JdbcTemplate` SQL
+  built from strings and constants, JSPs: each chain resolved end to end (tests/test_iprompt_shape.py).
 
 ## Not read yet
 
-JSPs, Spring XML bean wiring, SQL built in Java strings, MyBatis `<include>` fragments, mapping paths built from
-constants, Lombok-generated accessors. The monolith's carved-out domain modules aren't yet told apart from legacy
-code (everything in a `monolith` repository is `legacy`), and there are no trace links yet.
+Tiles definitions, Spring Web Flow, `web.xml` servlet mappings, SQL assembled across statements (`StringBuilder`),
+Lombok-generated accessors, `MultiActionController` method-name resolvers, URLs built in JavaScript at run time. The
+monolith's carved-out domain modules aren't yet told apart from legacy code (everything in a `monolith` repository
+is `legacy`), and there are no trace links yet.
 
 ## Tests
 

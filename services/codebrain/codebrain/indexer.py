@@ -14,7 +14,7 @@ from codebrain.resolve import resolve_snapshot
 
 log = logging.getLogger(__name__)
 
-SUFFIXES = (".java", ".xml")
+SUFFIXES = (".java", ".xml", ".jsp", ".jspf", ".tag")
 BATCH = 400  # blobs read from git at a time
 SKIP = "skip"  # a blob read and found to be nothing the graph indexes (an XML that's no mapper, ...)
 
