@@ -200,7 +200,7 @@ def test_a_run_whose_steps_moved_around_it_cant_take_the_upcoming_steps():
     for at in ("gate_tests", "orchestrator_service"):  # ran Orchestrator microservice / hasn't run Independent tests
         update = run_workflow._upcoming(old, keys, keys.index(at), new)
         assert "moved" in update["blocked"], at
-    early = run_workflow._upcoming(old, keys, keys.index("modular_monolith"), new)  # before the moved steps: fine
+    early = run_workflow._upcoming(old, keys, keys.index("gate_design"), new)  # before the moved steps (and the Operation pages step it gets): fine
     assert "blocked" not in early and [d["key"] for d in early["stages"]] == LEAN.keys
 
 

@@ -192,6 +192,11 @@ LEAN = Workflow((
              "Review the domain design with its API (openapi.yaml), the linked-domain contracts, the orchestrator "
              "design with its own API (orchestrator-openapi.yaml, when it has one) and the cross-domain integration "
              "decisions, all following the approved functional allocation.", ("modulith_design",)),
+    StageDef("operation_pages", "Operation pages", "agent",
+             "Documentation only, after the design is approved: one page per REST operation of the feature in the "
+             "architecture team's Confluence layout (status, technical specs, and a steps table that says, for every "
+             "step of the Monolith's code, where it goes once migrated and why). Written as Markdown to paste.",
+             uses=("analysis", "dependency_analysis", "modulith_design")),
     *(STANDARD.by_key[k] for k in ("modular_monolith", "monolith_orchestrator", "microservice_scaffold",
                                    "independent_tests")),
     # The domain service is approved with its acceptance suite before the orchestrator service is built on it.

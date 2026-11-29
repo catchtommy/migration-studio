@@ -25,10 +25,19 @@ LEAN_KEY = "lean"
 LEAN_NAME = "Lean migration"
 LEAN_DESCRIPTION = ("The standard migration with fewer agents: analysis (AS-IS, functional specification, test "
                     "scenarios) → domain dependencies → Modulith design (domain, linked-domain contracts, "
-                    "orchestrator, integration) → module → orchestrator (cross-domain features) → microservice → "
+                    "orchestrator, integration) → operation pages (documentation) → module → orchestrator "
+                    "(cross-domain features) → microservice → "
                     "domain acceptance tests → approve the domain service → orchestrator service and its acceptance "
                     "tests (when there is an orchestrator) → approve the orchestrator service → modernisation with "
                     "service tests → integration. Make it a domain's or the project's default workflow to use it.")
+# The description before the Operation pages step.
+_LEAN_DESCRIPTION_V3 = ("The standard migration with fewer agents: analysis (AS-IS, functional specification, test "
+                        "scenarios) → domain dependencies → Modulith design (domain, linked-domain contracts, "
+                        "orchestrator, integration) → module → orchestrator (cross-domain features) → microservice → "
+                        "domain acceptance tests → approve the domain service → orchestrator service and its "
+                        "acceptance tests (when there is an orchestrator) → approve the orchestrator service → "
+                        "modernisation with service tests → integration. Make it a domain's or the project's default "
+                        "workflow to use it.")
 # The description before the orchestrator's own acceptance suite and gate.
 _LEAN_DESCRIPTION_V2 = ("The standard migration with fewer agents: analysis (AS-IS, functional specification, test "
                         "scenarios) → domain dependencies → Modulith design (domain, linked-domain contracts, "
@@ -265,6 +274,18 @@ def seed() -> None:
                              "microservice (its own order kept)",
                              "shared" if lean.project == SHARED else f"project {lean.project}'s")
             s.add(Setting(key="_lean_orchestrator_tests_custom", value=True))
+        if s.get(Setting, (GLOBAL, "_lean_operation_pages")) is None:
+            # Operation pages, a documentation-only step, right after Approve design. A stored lean workflow gets it
+            # there, whatever else was changed in it; nothing else moves.
+            for lean in s.scalars(select(WorkflowDef).where(WorkflowDef.key == LEAN_KEY)):
+                steps = _with_operation_pages_step(lean.steps or [])
+                if steps != lean.steps:
+                    lean.steps = steps
+                    if lean.description in (_LEAN_DESCRIPTION_V1, _LEAN_DESCRIPTION_V2, _LEAN_DESCRIPTION_V3):
+                        lean.description = LEAN_DESCRIPTION
+                    log.info("Added Operation pages to the %s lean workflow, after Approve design",
+                             "shared" if lean.project == SHARED else f"project {lean.project}'s")
+            s.add(Setting(key="_lean_operation_pages", value=True))
         if s.get(Setting, (GLOBAL, "_lean_allocation_checklist")) is None:
             # The dependency step now writes the functional allocation, which the analysis gate approves: a gate still
             # holding the built-in checklist gets its sign-off item. An edited checklist is left alone.
@@ -317,6 +338,21 @@ def _with_orchestrator_tests(steps: list[dict]) -> list[dict]:
         elif st["key"] == "orchestrator_tests" and (stored.get("orchestrator_service") or {}).get("code"):
             st = {**st, "code": stored["orchestrator_service"]["code"]}
         out.append(st)
+    return out
+
+
+def _with_operation_pages_step(steps: list[dict]) -> list[dict]:
+    """A lean workflow with Operation pages right after Approve design (unchanged when it has the step already, or has
+    no Approve design). It reads what the design steps wrote, so it is given those documents' paths."""
+    keys = [st.get("key") for st in steps]
+    if "operation_pages" in keys or "gate_design" not in keys:
+        return steps
+    uses = [k for k in ("analysis", "dependency_analysis", "modulith_design") if k in keys]
+    out = []
+    for st in steps:
+        out.append(st)
+        if st.get("kind") == "gate" and st.get("key") == "gate_design":
+            out.append({"kind": "agent", "key": "operation_pages", "uses": uses, "include_content": False})
     return out
 
 

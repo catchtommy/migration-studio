@@ -60,6 +60,7 @@ class StubAgent(StageAgent):
         out.write_text("\n".join(lines) + "\n", encoding="utf-8")
         artifacts = [ArtifactOut(name=out.name, path=ctx.rel(out), kind="markdown")]
         artifacts += _sample_functional_files(ctx, out)
+        _sample_operation_pages(ctx, out)
         artifacts += _sample_cross_domain_files(ctx)
         artifacts += _sample_api_files(ctx)
         artifacts += _sample_discovery_files(ctx)
@@ -943,6 +944,49 @@ None.
                         + "\n".join(f"| {i} | [stub] test_{i.replace('-', '_').lower()} | Covered |" for i in mine)
                         + "\n")
     return out
+
+
+def _sample_operation_pages(ctx: AgentContext, main) -> None:
+    """A small operation page that passes the Operation pages check, built from the run's functional allocation: one
+    step per functionality, so a stub run shows the layout."""
+    from app import operation_pages as op
+
+    if main.name != op.PAGES_FILE:
+        return
+    allocation = contracts_store.load_functional_allocation(ctx.output_dir)
+    items = (allocation or {}).get("functionalities") or []
+    other = next((d for d in sorted(ctx.ownership) if d != ctx.domain), "another-domain")
+    rows = []
+    for n, item in enumerate(items, 1):
+        placement = item["placement"]
+        calls = (item.get("calls") or [item.get("owner") or other])[0]
+        cross = calls if placement in ("domain-call", "other-domain", "orchestrator") and item.get("calls") else (
+            item.get("owner") or other if placement in ("domain-call", "other-domain") else "NA")
+        component = op.PLACEMENT_COMPONENT.get(placement) or "Domain"
+        rows.append(f"| {n} | [stub] Phase | {item['name']} | {component} | {cross} | "
+                    f"{str(item['reason']).strip()} [{item['id']}] |")
+    main.write_text(f"""# POST {ctx.operation}
+**Status:** <to be completed>
+**PassThrough Status:** <to be completed>
+**Monolith implementation:** `[stub] legacyService -> {ctx.operation}(request);`
+
+## Technical Specs
+- **Orchestrator design page:** NA
+- **Domain Service Design Page:** `domain-design.md` and <link to be added>
+- **Monolith wrapper:** NA
+- **APIM Design:** <to be completed>
+- **Events:** NA
+- **Event Handler(s):** NA (no subscriber for this event)
+- **Pass through APIs consumed:** <to be completed>
+
+## Steps
+| # | Phase | Step | Target Component | Cross-Domain | Rationale |
+|---|---|---|---|---|---|
+""" + "\n".join(rows) + """
+
+## To be completed by people
+- Status, PassThrough Status, APIM design, pass-through APIs and the links of the page above.
+""", encoding="utf-8")
 
 
 def _required_placeholders(ctx: AgentContext, stage) -> list[ArtifactOut]:

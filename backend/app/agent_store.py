@@ -34,7 +34,8 @@ LATER_BUILTINS = {"_added_integration_design": ["integration_design"],
                   "_added_service_tests": ["service_tests"],
                   "_added_lean_agents": ["analysis", "modulith_design", "modernise_and_test"],
                   "_added_dependency_analysis": ["dependency_analysis"],
-                  "_added_orchestrator_tests": ["orchestrator_tests"]}
+                  "_added_orchestrator_tests": ["orchestrator_tests"],
+                  "_added_operation_pages": ["operation_pages"]}
 # A built-in added later that takes over another's work starts with that agent's choices (stub or AI, model, effort),
 # in the shared library and in each project's copy: else it would run as the stub where the other runs the AI.
 LATER_SETTINGS_FROM = {"dependency_analysis": "analysis", "orchestrator_tests": "independent_tests"}
@@ -222,6 +223,7 @@ PREVIOUS_DEFAULT_HASHES: dict[str, set[str]] = {
         "9065f34f204858e38b0ab566908d0857ab743947350df51a1ceda6e67c5b5815",
         "ba664201046396f05dd167c9996bd3a331c1b3b6365db7f2af0d11c3d56e0254"},  # added in this release: no earlier default
     "orchestrator_tests": {"59931983dacdd34d87b17875f1882ba5ba60a68c477f0cec80386bcf4360bfe6"},  # added in this release: no earlier default
+    "operation_pages": {"4d9a124563732d58183442eaecb3c956dbb98e294ceb56898d805a4109e17921"},  # added in this release: no earlier default
 }
 # Built-ins whose step now needs more turns than before: an upgrade raises (never lowers) their limit.
 MORE_TURNS = {"modular_monolith", "microservice_scaffold"}

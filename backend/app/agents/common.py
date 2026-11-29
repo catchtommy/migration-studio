@@ -550,6 +550,10 @@ def _functional_spec_problems(ctx: AgentContext) -> list[str]:
         problems += fs.analysis_problems(*fs.documents_of(ctx.output_dir))
     if "cross-domain.yaml" in outputs:
         problems += fs.trace_problems(ctx.output_dir)
+    from app import operation_pages
+
+    if operation_pages.PAGES_FILE in outputs:
+        problems += operation_pages.problems(ctx.output_dir, contracts_store.load_functional_allocation(ctx.output_dir))
     spec, design = ctx.output_dir / fs.SPEC_FILE, ctx.output_dir / fs.DESIGN_FILE
     if fs.DESIGN_FILE in outputs and spec.is_file() and design.is_file():
         problems += fs.allocation_problems(spec.read_text(encoding="utf-8"), design.read_text(encoding="utf-8"),

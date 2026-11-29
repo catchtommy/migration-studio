@@ -20,7 +20,8 @@ def test_lean_workflow_is_seeded_beside_the_standard_one(client):
     lean = client.get("/api/workflows/lean").json()
     assert lean["name"] == "Lean migration"
     assert [s["key"] for s in lean["stages"]] == [
-        "analysis", "dependency_analysis", "gate_analysis", "modulith_design", "gate_design", "modular_monolith", "monolith_orchestrator",
+        "analysis", "dependency_analysis", "gate_analysis", "modulith_design", "gate_design", "operation_pages",
+        "modular_monolith", "monolith_orchestrator",
         "microservice_scaffold", "independent_tests", "gate_tests", "orchestrator_service", "orchestrator_tests",
         "gate_orchestrator", "modernise_and_test", "monolith_integration", "gate_release"]
     # The standard workflow is unchanged, and still the one a run uses unless its domain defaults to another.
@@ -86,9 +87,9 @@ def test_a_cross_domain_feature_runs_through_the_lean_workflow(client):
 
     done = wait_for(client, run_id, {"completed"})
     assert [s["stage"] for s in done["stages"] if not s["stage"].startswith("gate_")] == [
-        "analysis", "dependency_analysis", "modulith_design", "modular_monolith", "monolith_orchestrator",
-        "microservice_scaffold", "independent_tests", "orchestrator_service", "orchestrator_tests",
-        "modernise_and_test", "monolith_integration"]
+        "analysis", "dependency_analysis", "modulith_design", "operation_pages", "modular_monolith",
+        "monolith_orchestrator", "microservice_scaffold", "independent_tests", "orchestrator_service",
+        "orchestrator_tests", "modernise_and_test", "monolith_integration"]
     # The design gate recorded the merged design's contracts in the catalogue, as the standard design gate does.
     consumed = [c for c in client.get("/api/contracts").json() if domain in (c.get("consumers") or [])]
     assert consumed
