@@ -211,3 +211,26 @@ def test_each_domains_service_repositories_are_registered_with_the_graph(client,
         {"repo_id": "loan-service", "url": svc, "status": "failed", "message": "git clone failed: auth"}]})
     state = client.post("/api/code-graph/connect").json()
     assert "Service repositories not registered: loan-service: git clone failed: auth" in state["anchors"]["error"]
+
+
+def test_only_the_steps_that_carve_out_or_lift_the_code_get_a_task_pack(client, graph):
+    from app.agents.code_facts import code_facts_brief
+    Stub.answers[("POST", "/v1/task-pack")] = (200, {**OK, "run_id": "r", "stage": "x", "facts": [
+        {"kind": "method", "name": "LoanService.create", "citations": [CITE]}]})
+    Stub.answers[("GET", "/v1/domains/loan/parity")] = (200, {**OK, "domain": "loan", "pairs": [
+        {"route": "POST /api/loans", "module": {"kind": "endpoint", "name": "POST /api/loans"},
+         "service": {"kind": "endpoint", "name": "POST /api/loans"}}], "module_only": [], "service_only": []})
+
+    def brief(stage):
+        before = len([c for c in Stub.seen if c["path"] == "/v1/task-pack"])
+        ctx = SimpleNamespace(domain="loan", operation="create", settings={"codebrain_provider": "http"}, stage=stage,
+                              stage_def=SimpleNamespace(code={"repository": ""}), legacy=None, monolith_sha=None,
+                              base_sha=None, code_dir=".", run_id="r", log=lambda m: None)
+        text = code_facts_brief(ctx)
+        return text, len([c for c in Stub.seen if c["path"] == "/v1/task-pack"]) - before
+
+    text, asked = brief("modular_monolith")
+    assert asked == 1 and "LoanService.create" in text
+    assert brief("modernise_and_test") == ("", 0)  # works on what the run built: nothing from the graph
+    text, asked = brief("independent_tests")
+    assert asked == 0 and "LoanService.create" not in text and "`POST /api/loans`: module" in text

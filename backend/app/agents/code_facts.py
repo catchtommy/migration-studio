@@ -27,6 +27,11 @@ REUSE = ("modulith_design", "linked_domain_contracts", "domain_design", "orchest
 # The steps that put the module and its service side by side: the canary switch's call sites, the acceptance suite
 # both must pass
 PARITY = ("monolith_integration", "independent_tests", "service_tests")
+# The steps that change code and get a task pack: those that carve the feature out of the monolith or reroute its
+# callers, and those that lift a module into its service. The later service steps (modernisation, the acceptance tests)
+# work on what the run built, which is in their workspace, not in the graph: legacy facts would cost tokens for little.
+TASK_PACK = ("modular_monolith", "monolith_orchestrator", "microservice_scaffold", "orchestrator_service",
+             "monolith_integration")
 
 INTRO = ("Facts from the code graph about the code this step works on, each with the file and lines it comes from. "
          "Start from them instead of searching the code for what they already say, and read the cited lines before "
@@ -42,7 +47,7 @@ def _query(ctx: AgentContext) -> BrainResult | None:
     sha = (ctx.legacy or {}).get("sha") or ctx.monolith_sha or (ctx.base_sha if ctx.code_dir == "." else None)
     brain = get_codebrain(project)
     if ctx.stage_def is not None and ctx.stage_def.code:
-        return brain.task_pack(project, ctx.run_id, ctx.stage, feature, sha)
+        return brain.task_pack(project, ctx.run_id, ctx.stage, feature, sha) if ctx.stage in TASK_PACK else None
     if ctx.stage in FEATURE_CONTEXT:
         return brain.feature_context(project, feature, sha)
     if ctx.stage in IMPACT:
@@ -123,12 +128,12 @@ def code_facts_brief(ctx: AgentContext) -> str:
         log.exception("Asking the code graph for run %s, step %s failed", ctx.run_id, ctx.stage)
         result = None
         ctx.log(f"The code graph couldn't be asked ({e}): searching the code instead")
-    if result is None:
+    if result is None and ctx.stage not in PARITY:
         return ""
-    if not result.available:
+    if result is not None and not result.available:
         ctx.log(f"Code graph: {result.message}")
         return f"## Code facts\n{result.message}."
-    body = _render(result)
+    body = _render(result) if result is not None else []
     if ctx.stage in PARITY:
         try:
             pairs = get_codebrain(projects.current()).parity(projects.current(), ctx.domain)
@@ -138,7 +143,7 @@ def code_facts_brief(ctx: AgentContext) -> str:
             log.exception("Asking the code graph for %s's parity failed", ctx.domain)
     if not body:
         return ""
-    at = f" (commit {result.graph_sha[:10]})" if result.graph_sha else ""
+    at = f" (commit {result.graph_sha[:10]})" if result is not None and result.graph_sha else ""
     text = "\n".join([f"## Code facts from the code graph{at}", INTRO, *body])
     if len(text) > LIMIT:
         cut = text.rfind("\n", 0, LIMIT)

@@ -25,6 +25,10 @@ COLUMNS = ("legacy", "module", "service", "tests")
 # Which side of the migration each column's code is in: the monolith (its module, the integration) or the services
 SIDE = {"module": "monolith", "integration": "monolith", "service": "service", "tests": "service"}
 SECTION_OF = {"FR": 5, "BR": 6, "MSG": 9}
+# as-is.md's columns that name code (its format: agents/defaults.py): Rule enforcement
+# | BR id | Enforced in | Code location | Condition as implemented | What the code does |, and Messages
+# | MSG id | Kind | Trigger | Produced by (code location) | View or message key |
+CODE_LOCATION, PRODUCED_BY = 2, 3
 
 
 def _names(cells: list[str]) -> list[str]:
@@ -101,8 +105,12 @@ def build(project: str, domain: str, key: str) -> dict:
     ids = [i for k in ("FR", "BR", "MSG") for i in spec_ids(spec).get(k, [])]
     legacy: dict[str, list[str]] = {}
     as_is = docs.get(AS_IS_FILE) or ""
-    for id_, cells in _row_ids((_section(as_is, "rule enforcement") or []) + (_messages_section(as_is) or [])):
-        legacy.setdefault(id_, []).extend(_names(cells))
+    # Only the columns that say where the code is: a rule's "Code location", a message's "Produced by". The others
+    # hold conditions and message keys (`MAX_AMOUNT`, `error.loan.amount`), which aren't code to look for.
+    for table, column in ((_section(as_is, "rule enforcement"), CODE_LOCATION), (_messages_section(as_is), PRODUCED_BY)):
+        for id_, cells in _row_ids(table or []):
+            where = cells[column] if len(cells) > column else ""
+            legacy.setdefault(id_, []).extend(_names(["", where]))
     where = _enforcement(as_is)
     covered: dict[str, dict[str, list[str]]] = {}
     ran: set[str] = set()

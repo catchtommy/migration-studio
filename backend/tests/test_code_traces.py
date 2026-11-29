@@ -29,15 +29,15 @@ SPEC = """# Functional specification
 AS_IS = """# AS-IS
 
 ## Rule enforcement
-| BR id | Enforced in (UI / server) | Code location | Condition as implemented |
-|---|---|---|---|
-| BR-001 | server | `LoanServiceImpl.approve` (`LoanServiceImpl.java:120`) | amount > 50000 |
-| BR-002 | UI | `approve.jsp` | customer lookup |
+| BR id | Enforced in (UI / server) | Code location | Condition as implemented | What the code does |
+|---|---|---|---|---|
+| BR-001 | server | `LoanServiceImpl.approve` (`LoanServiceImpl.java:120`) | `amount > MAX_LOAN` with `MAX_LOAN` | rejects |
+| BR-002 | UI | `approve.jsp` | `Customer.lookup` in the page | blocks |
 
 ## Messages
-| MSG id | Kind | Where |
-|---|---|---|
-| MSG-01 | info | `LoanController.approve` |
+| MSG id | Kind | Trigger | Produced by | View or message key |
+|---|---|---|---|---|
+| MSG-01 | confirmation | approved | `LoanController.approve` | `loan.approved` |
 """
 MODULE = """## Functional coverage
 | ID | Covered by | Status |
@@ -121,6 +121,8 @@ def test_the_trace_follows_each_id_from_legacy_code_to_tests(client, stub, docum
         settings_store.update_project(projects.DEFAULT, {"codebrain_provider": "none", "codebrain_url": ""})
     asked = Stub.seen[-1]["body"]["names"]
     assert "LoanServiceImpl.java" in asked and "LoanServiceImpl.java:120" not in asked
+    # conditions and message keys aren't code to look for
+    assert not {"MAX_LOAN", "Customer.lookup", "loan.approved"} & set(asked)
     items = {i["id"]: i for i in trace["items"]}
     assert list(items) == ["FR-001", "BR-001", "BR-002", "MSG-01"]
     br1 = items["BR-001"]
