@@ -19,6 +19,9 @@ MAX_DEPTH = 8
 MAX_NODES = 400
 MAX_CALLERS = 200
 WIDELY_USED = 10  # code called from this many classes or more outside a feature is a hotspot, not a caller
+# A file of the feature's code that this many classes outside the feature use (beyond its entry points) is shared
+# code: listed with the hotspots, not as the feature's files to reserve (every run would wait for it otherwise)
+SHARED_BY = 3
 CHUNK = 900  # values per IN list (Oracle takes 1000)
 ORDER = {"view": 0, "endpoint": 0, "class": 1, "interface": 1, "method": 2, "sql": 3, "table": 4}
 TYPES = ("class", "interface", "enum")
@@ -47,6 +50,27 @@ class _Graph:
         self._modules: list[tuple[str, str, str, bool]] | None = None  # (kind, package or folder, domain, deprecated)
 
     # --- where code stands in the migration ----------------------------------------------------------------------
+    def prefetch(self, nodes) -> None:
+        """Load the files' paths and Java packages of many nodes in a few queries (900 values per IN list), so citing
+        and placing them (lifecycle, domain) doesn't ask once per file: on a remote database that's what takes time."""
+        blobs = {n.blob_sha for n in nodes if n.blob_sha}
+        want_paths = [b for b in blobs if b not in self._paths]
+        for chunk in _chunks(want_paths):
+            found = dict(self.s.execute(select(Manifest.blob_sha, Manifest.path).where(
+                Manifest.snapshot_id == self.snap.id, Manifest.blob_sha.in_(chunk))).all())
+            for b in chunk:
+                self._paths[b] = found.get(b)
+        want_packages = [n.blob_sha for n in nodes if n.blob_sha and n.kind not in TYPES
+                         and n.blob_sha not in self._packages]
+        for chunk in _chunks(set(want_packages)):
+            rows = self.s.execute(select(Node.blob_sha, Node.attrs).where(Node.blob_sha.in_(chunk),
+                                                                          Node.kind.in_(TYPES))).all()
+            for b in chunk:
+                self._packages.setdefault(b, None)
+            for b, attrs in rows:
+                if self._packages.get(b) is None:
+                    self._packages[b] = (attrs or {}).get("package")
+
     def package(self, node: Node) -> str | None:
         """The Java package of a node: its own (a type), or that of the type its file declares (a method, an
         endpoint). None for XML, JSP and SQL."""
@@ -282,6 +306,7 @@ def feature_context(project: str, domain: str, key: str, sha: str | None = None)
                 continue
             starts = _entry(g, starts)
             nodes, depth, sure, edges = _slice(g, starts)
+            g.prefetch(nodes.values())
             summary = _summaries(nodes, edges, {n.id for n in starts})
             runs_sql = {e.src for e in edges if e.kind == "executes"}
             for nid in sorted(nodes, key=lambda i: (depth[i], ORDER.get(nodes[i].kind, 9), nodes[i].name)):
@@ -317,7 +342,10 @@ def impact(project: str, feature: dict | None = None, files: list[dict] | None =
                     starts += list(s.execute(select(Node).where(Node.blob_sha.in_(blobs))).scalars())
             if not starts:
                 continue
-            nodes, _, _, edges = _slice(g, _entry(g, starts))
+            entry = _entry(g, starts)
+            entry_ids = {n.id for n in entry}
+            nodes, _, _, edges = _slice(g, entry)
+            g.prefetch(nodes.values())
             code = {nid for nid, n in nodes.items() if n.kind != "table"}
             inside_total += len(code)
             reasons: dict[str, str] = {}
@@ -328,10 +356,23 @@ def impact(project: str, feature: dict | None = None, files: list[dict] | None =
                     reasons[path] = {"module": "in the feature's code (its domain module)",
                                      "deprecated": "in a deprecated module: to delete, not to change"}.get(
                         state, "in the feature's code")
-            for path in sorted(reasons):
-                out_files.append({"repo": g.repo.repo_id, "path": path, "reason": reasons[path]})
             incoming = [e for e in g.edges(code, CALLED_BY, reverse=True) if e.src not in nodes]
             sources = g.by_id({e.src for e in incoming})
+            g.prefetch(sources.values())
+            # who outside the feature uses each file's code (its entry points aside: their callers are to reroute)
+            users_of: dict[str, set] = defaultdict(set)
+            for e in incoming:
+                if e.src in sources and e.dst not in entry_ids:
+                    path = g.path(nodes[e.dst].blob_sha)
+                    if path:
+                        users_of[path].add((sources[e.src].attrs or {}).get("class", sources[e.src].fqn))
+            for path in sorted(reasons):
+                if len(users_of[path]) >= SHARED_BY:
+                    hotspots.append({"repo": g.repo.repo_id, "path": path,
+                                     "reason": f"shared: used by {len(users_of[path])} classes outside the feature "
+                                               "(not one of its files to reserve)"})
+                else:
+                    out_files.append({"repo": g.repo.repo_id, "path": path, "reason": reasons[path]})
             outside_total += len({e.src for e in incoming})
             fan_in: dict[int, set] = defaultdict(set)  # slice node -> classes outside the feature that use it
             class_fan_in: dict[str, set] = defaultdict(set)  # the same per class (overloads together)
@@ -356,7 +397,7 @@ def impact(project: str, feature: dict | None = None, files: list[dict] | None =
             for path in sorted({g.path(sources[e.src].blob_sha) for e in own} - {None}):
                 out_files.append({"repo": g.repo.repo_id, "path": path, "reason": "calls the feature's code"})
             for nid, who in sorted(fan_in.items(), key=lambda kv: -len(kv[1]))[:15]:
-                if len(who) >= 3 and not _incidental(nodes[nid], False):
+                if len(who) >= SHARED_BY and not _incidental(nodes[nid], False):
                     hotspots.append({"repo": g.repo.repo_id, "path": g.path(nodes[nid].blob_sha) or nodes[nid].name,
                                      "reason": f"{nodes[nid].name}: {len(who)} callers outside the feature"})
             for nid, n in nodes.items():  # tables the rest of the code uses too
@@ -397,7 +438,9 @@ def reuse_check(project: str, capability: str, domain: str | None = None) -> dic
         for g in monoliths:
             if not g.modules():
                 continue
-            for n in g.nodes(Node.kind == "endpoint"):
+            endpoints = g.nodes(Node.kind == "endpoint")
+            g.prefetch(endpoints)
+            for n in endpoints:
                 module = g.module_of(n)
                 if module is None or module[1]:
                     continue
@@ -428,7 +471,9 @@ def parity(project: str, domain: str) -> dict:
         services, _ = _graphs(s, project, "service")
         module: dict[tuple[str, str], dict] = {}
         for g in monoliths:
-            for n in g.nodes(Node.kind == "endpoint"):
+            endpoints = g.nodes(Node.kind == "endpoint")
+            g.prefetch(endpoints)
+            for n in endpoints:
                 found = g.module_of(n)
                 if found and found[0] == domain:
                     module.setdefault(_route(n), _fact(g, n))
@@ -561,6 +606,80 @@ def sync(project: str, repo_id: str, sha: str, wait: bool = False) -> dict:
     else:
         threading.Thread(target=work, name=f"sync-{repo_id}", daemon=True).start()
     return _result(True, "", accepted=True, repo_id=repo_id, sha=sha)
+
+
+def _same_url(a: str | None, b: str | None) -> bool:
+    def norm(u):
+        return (u or "").strip().rstrip("/").removesuffix(".git").lower()
+    return bool(a) and norm(a) == norm(b)
+
+
+def register_repos(project: str, repos: list[dict]) -> dict:
+    """Register (or update) repositories the Studio knows about: {repo_id, role, domain, url, path}. One already
+    registered with the same URL keeps its id (and its own copy, if it was registered by hand with one).
+
+    Otherwise the Code Brain keeps its own mirror, under CODEBRAIN_DATA_DIR/repos, and never writes to anyone else's:
+    cloned from `path` (the Studio's mirror on a shared disk: no credentials needed) or else from the URL, with the URL
+    as a second remote so a merge the Studio hasn't fetched yet can still be fetched. Cloning runs in the background
+    (status "cloning"), then the default branch is indexed; a failure shows in the repository's status."""
+    from pathlib import Path
+
+    from codebrain import config, gitsrc
+
+    results, to_clone, to_sync = [], [], []
+    for r in repos:
+        repo_id, role, url = r["repo_id"], r.get("role") or "service", r.get("url") or ""
+        given = r.get("path") or ""
+        source = given if given and Path(given).exists() else url
+        with session() as s:
+            existing = next((x for x in s.execute(select(Repo).where(Repo.project == project)).scalars()
+                             if x.repo_id == repo_id or _same_url(x.url, url)), None)
+            if existing is not None and existing.path and Path(existing.path).exists():
+                existing.role, existing.url = role, url or existing.url
+                existing.domain = r.get("domain") or existing.domain
+                if existing.synced_sha is None and existing.sync_status != "syncing":
+                    to_sync.append(existing.repo_id)
+                results.append({"repo_id": existing.repo_id, "url": url, "status": "updated", "message": ""})
+                continue
+            if not source:
+                results.append({"repo_id": repo_id, "url": url, "status": "failed",
+                                "message": "neither a readable copy nor a URL to clone"})
+                continue
+            final_id = existing.repo_id if existing is not None else repo_id
+            own = config.data_dir() / "repos" / project / f"{final_id}.git"
+            if existing is None:
+                existing = Repo(project=project, repo_id=final_id, role=role, url=url, path=str(own))
+                s.add(existing)
+            existing.path, existing.role, existing.url = str(own), role, url or existing.url
+            existing.domain = r.get("domain") or existing.domain
+            if own.exists():
+                if existing.synced_sha is None:
+                    to_sync.append(final_id)
+                results.append({"repo_id": final_id, "url": url, "status": "updated", "message": ""})
+            else:
+                existing.sync_status, existing.sync_error = "cloning", None
+                to_clone.append((final_id, source, url, own))
+                results.append({"repo_id": final_id, "url": url, "status": "cloning", "message": ""})
+
+    def clone(repo_id: str, source: str, url: str, own: Path) -> None:
+        try:
+            gitsrc.clone_mirror(source, own)
+            if url and source != url:
+                gitsrc.add_remote(own, "upstream", url)  # merges the shared copy hasn't fetched yet
+        except (gitsrc.GitError, OSError) as e:
+            with session() as s:
+                row = s.execute(select(Repo).where(Repo.project == project, Repo.repo_id == repo_id)).scalar()
+                row.sync_status, row.sync_error = "failed", f"Couldn't clone {source}: {e}"[:4000]
+            return
+        sync(project, repo_id, "HEAD", wait=True)
+
+    for job in to_clone:
+        threading.Thread(target=clone, args=job, name=f"clone-{job[0]}", daemon=True).start()
+    for repo_id in to_sync:
+        sync(project, repo_id, "HEAD")
+    failed = [r for r in results if r["status"] == "failed"]
+    return _result(not failed or len(failed) < len(results),
+                   "; ".join(f"{r['repo_id']}: {r['message']}" for r in failed), repos=results)
 
 
 def status(project: str) -> dict:

@@ -259,3 +259,36 @@ def test_workers_claiming_at_once_never_get_the_same_job(queued, no_jobs):
     for t in threads:
         t.join(30)
     assert sorted(claimed) == sorted(runs)
+
+
+def test_the_run_page_can_tell_no_worker_from_a_busy_one(client, queued, no_jobs):
+    from app.db.models import RunWorker
+    with session_scope() as s:
+        s.query(RunWorker).delete()
+    run_id = _run()
+    runqueue.enqueue(runqueue.Job(run_id))
+    assert runqueue.state(run_id)["workers"] == 0
+    runqueue.worker_alive("w1", 4, 4)  # running, every slot busy
+    assert runqueue.state(run_id)["workers"] == 1
+    with session_scope() as s:  # it stopped saying so (killed)
+        s.get(RunWorker, "w1").last_seen = utcnow() - timedelta(seconds=10 * settings.heartbeat_seconds)
+    assert runqueue.state(run_id)["workers"] == 0
+    runqueue.worker_gone("w1")
+
+
+def test_a_worker_says_it_is_running_until_it_stops(client, queued, no_jobs):
+    from app.db.models import RunWorker
+    w = Worker(slots=1, worker_id="alive-test")
+    thread = threading.Thread(target=w.run, daemon=True)
+    thread.start()
+    deadline = time.time() + 5
+    while runqueue.live_workers() == 0 and time.time() < deadline:
+        time.sleep(0.05)
+    with session_scope() as s:
+        assert s.get(RunWorker, "alive-test").slots == 1
+    w.stop()
+    from app.orchestrator import questions
+    questions.shutting_down.clear()  # stop() tells this process's question waits to give up
+    thread.join(5)
+    with session_scope() as s:
+        assert s.get(RunWorker, "alive-test") is None

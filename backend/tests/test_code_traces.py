@@ -73,7 +73,37 @@ def _node(name, lifecycle, repo="monolith"):
             "citations": [CITE]}
 
 
-def test_the_trace_follows_each_id_from_legacy_code_to_tests(client, stub, documents):  # noqa: F811
+RESOLVED = {
+    "LoanServiceImpl.approve": [_node("LoanServiceImpl.approve", "legacy")],
+    "LoanServiceImpl.java": [_node("LoanServiceImpl", "legacy")],
+    "LoanController.approve": [_node("LoanController.approve", "legacy")],
+    "LoanApprovalService.approve": [_node("LoanApprovalService.approve", "module")],
+    "LoanApi.approve": [],
+    "ApproveLoanIT.approvesALoan": [_node("ApproveLoanIT.approvesALoan", "service", "loan-svc")],
+    "ApproveLoanIT.needsSecondApproverOver50k": [_node("x", "service", "loan-svc")],
+    "approve.jsp": [_node("approve.jsp", "legacy")]}
+
+
+def _trace(stub_url):
+    settings_store.update_project(projects.DEFAULT, {"codebrain_provider": "http", "codebrain_url": stub_url})
+    try:
+        Stub.answers[("POST", "/v1/resolve")] = (200, {"provider": "local", "available": True, "graph_sha": "abc",
+                                                       "found": RESOLVED})
+        return code_traces.build(projects.DEFAULT, "loan", "approve")
+    finally:
+        settings_store.update_project(projects.DEFAULT, {"codebrain_provider": "none", "codebrain_url": ""})
+
+
+def test_before_its_merge_the_runs_own_code_is_pending_not_a_gap(client, stub, documents):  # noqa: F811
+    trace = _trace(stub)  # the run's merge requests aren't merged
+    msg = next(i for i in trace["items"] if i["id"] == "MSG-01")
+    assert msg["module"] == [{"name": "LoanApi.approve", "nodes": [], "resolved": False, "pending": True}]
+    assert msg["gaps"] == ["no test covers it yet"]  # missing coverage stays a gap
+    assert trace["pending"] == 1 and trace["merged"] == {"monolith": False, "service": False}
+
+
+def test_the_trace_follows_each_id_from_legacy_code_to_tests(client, stub, documents, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(code_traces, "merged_sides", lambda run_id: {"monolith": True, "service": True})
     settings_store.update_project(projects.DEFAULT, {"codebrain_provider": "http", "codebrain_url": stub})
     try:
         Stub.answers[("POST", "/v1/resolve")] = (200, {"provider": "local", "available": True, "graph_sha": "abc",
@@ -107,10 +137,25 @@ def test_the_trace_follows_each_id_from_legacy_code_to_tests(client, stub, docum
 def test_without_a_graph_the_trace_shows_the_names(client, documents):
     trace = code_traces.build(projects.DEFAULT, "loan", "approve")
     br1 = next(i for i in trace["items"] if i["id"] == "BR-001")
-    assert br1["legacy"][0] == {"name": "LoanServiceImpl.approve", "nodes": None, "resolved": False}
+    assert br1["legacy"][0] == {"name": "LoanServiceImpl.approve", "nodes": None, "resolved": False, "pending": False}
     assert "No code graph" in trace["message"] and not any("isn't in the code graph" in g for g in br1["gaps"])
 
 
 def test_no_run_no_trace(client, monkeypatch):
     monkeypatch.setattr(code_traces, "latest_run", lambda p, d, k: None)
     assert code_traces.build(projects.DEFAULT, "loan", "approve")["available"] is False
+
+
+def test_which_side_is_merged_comes_from_the_runs_pull_requests(client):
+    import time
+    from app.db.models import Run
+    from app.db.session import session_scope
+    mono, svc = "https://gitlab.bank.local/bank/iprompt.git", "https://dev.azure.com/bank/Loans/_git/loan-service"
+    with session_scope() as s:
+        run = Run(project=projects.DEFAULT, domain="loan", operation=f"op-{time.time_ns()}", repository=mono,
+                  delivery={"repos": {"monolith": {"repository": mono, "pull_request": {"state": "open"}},
+                                      "svc": {"repository": svc, "pull_request": {"state": "merged"}}}})
+        s.add(run)
+        s.flush()
+        run_id = run.id
+    assert code_traces.merged_sides(run_id) == {"monolith": False, "service": True}

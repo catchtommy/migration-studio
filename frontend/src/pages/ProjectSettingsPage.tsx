@@ -463,7 +463,12 @@ export function CodeGraphStatus() {
         <ul className="space-y-1">
           {data.status.repos.map((r) => (
             <li key={r.repo_id}>
-              <span className="font-medium">{r.repo_id}</span> <span className="text-subtle">({r.role})</span>:{" "}
+              <span className="font-medium">{r.repo_id}</span>{" "}
+              <span className="text-subtle">
+                ({r.role}
+                {r.domain ? `, ${r.domain}` : ""})
+              </span>
+              :{" "}
               {r.synced_sha ? <code>{r.synced_sha.slice(0, 10)}</code> : "not indexed yet"} <span className="text-subtle">· {r.status}</span>
             </li>
           ))}

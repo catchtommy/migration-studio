@@ -186,3 +186,47 @@ def test_on_agent_workers_a_waiting_run_frees_the_worker_and_is_queued_again(cli
     run = finish_workflow(proj, second["id"])
     assert run["status"] == "awaiting_commit" and _held(second["id"])
     settings_store.update_project(key, {"codebrain_provider": "none"})
+
+
+def _events_of(run_id, text):
+    from app.db.models import AuditEvent
+    with session_scope() as s:
+        return [e.message for e in s.scalars(select(AuditEvent).where(AuditEvent.run_id == run_id))
+                if text in e.message]
+
+
+def test_a_run_that_finds_nothing_to_reserve_says_so_once(client, tmp_path, stub):  # noqa: F811
+    _, key, proj = _project_with_graph(client, tmp_path, stub)
+    Stub.answers[("POST", "/v1/impact")] = (200, {**OK, "files": [], "callers": [], "hotspots": []})
+    run = finish_workflow(proj, proj.post("/api/runs", json={"domain": "loan", "operation": "approve"}).json()["id"])
+    assert run["status"] == "awaiting_commit" and _held(run["id"]) == []
+    warnings = _events_of(run["id"], "no monolith files are reserved")
+    assert len(warnings) == 1 and "found none of the feature's code" in warnings[0]
+    assert run["delivery"]["reservation"]["files"] == 0
+    settings_store.update_project(key, {"codebrain_provider": "none"})
+
+
+def test_a_graph_whose_sync_failed_or_that_stays_behind_doesnt_hold_the_run_forever(client, tmp_path, stub,  # noqa: F811
+                                                                                    fast_retry, monkeypatch):
+    upstream = tmp_path / "monolith"
+    _, key, proj = _project_with_graph(client, tmp_path, stub)
+    old = _git(upstream, "rev-parse", "main")
+    (upstream / "Merged.java").write_text("class Merged {}\n")
+    _git(upstream, "add", "-A")
+    _git(upstream, "commit", "-qm", "merged since")
+    Stub.answers[("POST", "/v1/sync")] = (202, {**OK, "accepted": True})
+    Stub.answers[("GET", "/v1/status")] = (200, {**OK, "repos": [{"repo_id": "monolith", "role": "monolith",
+                                                                  "synced_sha": old, "status": "failed"}]})
+    run = finish_workflow(proj, proj.post("/api/runs", json={"domain": "loan", "operation": "approve"}).json()["id"])
+    assert run["status"] == "awaiting_commit"  # the failed sync didn't make it wait
+    assert _events_of(run["id"], "last sync of monolith failed")
+    proj.post(f"/api/runs/{run['id']}/reservations/release")  # the next run's files are free
+
+    # behind and syncing, but for longer than it waits: it goes on and says so
+    monkeypatch.setattr(reservations, "GRAPH_WAIT_MINUTES", 0)
+    Stub.answers[("GET", "/v1/status")] = (200, {**OK, "repos": [{"repo_id": "monolith", "role": "monolith",
+                                                                  "synced_sha": old, "status": "syncing"}]})
+    second = finish_workflow(proj, proj.post("/api/runs", json={"domain": "loan", "operation": "reject"}).json()["id"])
+    assert second["status"] == "awaiting_commit"
+    assert _events_of(second["id"], "Going on after waiting 0 minutes for the code graph")
+    settings_store.update_project(key, {"codebrain_provider": "none"})

@@ -306,6 +306,8 @@ export interface RunQueueState {
   position: number | null;
   worker: string | null;
   attempts: number;
+  workers?: number; // agent workers running now (0: none is, so nothing will take the run)
+  since?: string;
 }
 
 export interface RunDetail extends Run {
@@ -810,7 +812,7 @@ export type ProjectSettings = Record<string, string | number | boolean | Record<
 
 /** The project's code graph (app/code_graph.py): its provider, each repository's synced commit, and what the last
  * registration of the domains and features said (what matched no code). */
-export type CodeGraphRepo = { repo_id: string; role: string; synced_sha: string | null; status: string };
+export type CodeGraphRepo = { repo_id: string; role: string; domain?: string | null; synced_sha: string | null; status: string };
 export type UnresolvedAnchor = { feature: { domain: string; key: string } | null; domain: string | null; value: string; reason: string };
 /** A fact of the code graph, citing the file and lines (repo, path, lines at a commit) it comes from. */
 export interface GraphFact {
@@ -898,6 +900,7 @@ export interface TraceEntry {
   name: string;
   nodes: GraphNode[] | null; // null: not resolved (no code graph)
   resolved: boolean;
+  pending?: boolean; // this run's own code, not merged yet: the graph has merged code only
 }
 
 /** One requirement, rule or message of a feature followed from the legacy code to the tests. */
@@ -922,6 +925,8 @@ export interface FeatureTrace {
   graph_sha?: string | null;
   ran?: string[];
   items: TraceItem[];
+  pending?: number; // names of this run's code that aren't merged yet
+  merged?: { monolith: boolean; service: boolean };
 }
 
 export type CodeGraphState = {

@@ -192,6 +192,14 @@ export function RunPage() {
 /** Where a run's code steps stand with the agent workers (STUDIO_RUN_MODE=db). */
 export function QueueNote({ queue }: { queue?: RunQueueState | null }) {
   if (!queue) return null;
+  if (queue.status === "queued" && queue.workers === 0) {
+    return (
+      <span role="alert" className="text-sm text-warn">
+        Waiting for an agent worker, but none is running: start one with <code>python -m app.worker</code> (STUDIO_RUN_MODE=db), or{" "}
+        <code>STUDIO_RUN_MODE=db ./dev.sh</code>
+      </span>
+    );
+  }
   if (queue.status === "queued") {
     return (
       <span className="text-sm text-subtle" title="Steps that change code run on agent workers">

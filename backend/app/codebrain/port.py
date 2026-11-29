@@ -6,7 +6,7 @@ the workflow (contracts/codebrain/v1/openapi.yaml is the same contract over HTTP
 from typing import Protocol, runtime_checkable
 
 from app.codebrain.models import (AnchorReport, BrainStatus, DomainAnchor, DomainMapResult, GraphDiff, GraphView,
-                                  ResolveResult, SourceResult, FeatureAnchor, FeaturePack, FeatureRef,
+                                  RepoRegistration, RepoReport, ResolveResult, SourceResult, FeatureAnchor, FeaturePack, FeatureRef,
                                   FileRef, ImpactResult, ModuleState, ModuleStateResult, ParityResult, ReuseResult,
                                   SyncTicket, TaskPack)
 
@@ -46,6 +46,10 @@ class CodeBrain(Protocol):
                          features: list[FeatureAnchor]) -> AnchorReport:
         """Tell the graph the project's domains and features (after discovery, a feature move, or when connecting
         a project discovered before). Replaces the earlier registration; idempotent."""
+        ...
+
+    def register_repos(self, project: str, repos: list[RepoRegistration]) -> RepoReport:
+        """Tell the graph the repositories the Studio knows (each domain's services), so it indexes and follows them."""
         ...
 
     def parity(self, project: str, domain: str) -> ParityResult:

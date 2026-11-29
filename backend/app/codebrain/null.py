@@ -3,7 +3,7 @@ agents searching the code with their own tools. Also what the Studio falls back 
 can't answer."""
 
 from app.codebrain.models import (AnchorReport, BrainStatus, DomainAnchor, DomainMapResult, GraphDiff, GraphView,
-                                  ResolveResult, SourceResult, FeatureAnchor, FeaturePack, FeatureRef,
+                                  RepoReport, ResolveResult, SourceResult, FeatureAnchor, FeaturePack, FeatureRef,
                                   FileRef, ImpactResult, ModuleStateResult, ParityResult, ReuseResult, SyncTicket,
                                   TaskPack)
 
@@ -44,6 +44,9 @@ class NullCodeBrain:
     def register_anchors(self, project: str, domains: list[DomainAnchor],
                          features: list[FeatureAnchor]) -> AnchorReport:
         return AnchorReport(**self._base(), registered=0)
+
+    def register_repos(self, project, repos) -> RepoReport:
+        return RepoReport(**self._base())
 
     def parity(self, project: str, domain: str) -> ParityResult:
         return ParityResult(**self._base(), domain=domain)

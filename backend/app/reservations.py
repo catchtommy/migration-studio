@@ -4,8 +4,9 @@ and a code graph that is behind main never steers a run's first code step.
 When a run reaches its first step that changes the monolith's code (after its branches are confirmed, before the
 agent starts), it reserves what its steps will change:
 - with a code graph: the feature's files and the files that call into them (to reroute), from the graph's impact
-  analysis at the commit the run reads. Widely used code ("hotspots") is not reserved: nearly every run touches it, so
-  reserving it would make every run wait; the steps' guardrails keep such changes small;
+  analysis at the commit the run reads. Shared code (a file three or more classes outside the feature use: the graph
+  lists it with the hotspots, not with the feature's files) is not reserved: other runs touch it too, so reserving it
+  would make them all wait; the steps' guardrails keep such changes small;
 - the paths named in the run's inputs (Agent inputs), with or without a graph.
 
 If another run holds one of those files (or a folder containing it), the run waits: it shows what for, and tries again
@@ -31,6 +32,8 @@ from app.db.session import emit, session_scope
 log = logging.getLogger(__name__)
 
 RETRY_SECONDS = 60
+GRAPH_WAIT_MINUTES = 20  # a code graph still behind after this long: the step goes on (and says so)
+GRAPH_REASON = "The code graph"  # how a wait for the graph starts its reason
 SHOWN = 20  # files listed in a wait's reason
 
 
@@ -103,6 +106,10 @@ def _graph_behind(run: Run, monolith: str) -> str | None:
     repo = next((r for r in status.repos if r.role == "monolith"), None) if status.available else None
     if repo is None or not repo.synced_sha:
         return None  # nothing to compare: the steps go on (the graph says what it lacks itself)
+    if repo.status == "failed":  # waiting would never end: go on with the graph as it is, and say so
+        emit(run.id, "log", f"The code graph's last sync of {repo.repo_id} failed (Code graph → Sync status says "
+                            f"why): this step goes on with the graph at {repo.synced_sha[:10]}")
+        return None
     mirror = repos.mirror_dir(run.project, monolith)
     branch = run.base_branch or "HEAD"
 
@@ -120,7 +127,7 @@ def _graph_behind(run: Run, monolith: str) -> str | None:
         return None
     ticket = brain.sync(run.project, repo.repo_id, head)
     asked = "it was asked to sync" if ticket.available else f"asking it to sync failed: {ticket.message}"
-    return (f"The code graph is {behind} commit(s) behind {run.base_branch or 'the base branch'} "
+    return (f"{GRAPH_REASON} is {behind} commit(s) behind {run.base_branch or 'the base branch'} "
             f"({repo.synced_sha[:10]} → {head[:10]}); {asked}")
 
 
@@ -140,12 +147,18 @@ def hold(run_id: str, stage: str) -> None:
         run = s.get(Run, run_id)
         s.expunge(run)
     monolith = _monolith(run)
-    if monolith is None or held(run_id):
-        _clear_wait(run_id)
+    if monolith is None or held(run_id) or (run.delivery or {}).get("reservation"):
+        _clear_wait(run_id)  # nothing to hold, or held (or found nothing to hold) at an earlier step
         return
     behind = _graph_behind(run, monolith)
     if behind:
-        raise Waiting(behind)
+        waiting = run.waiting_on or {}
+        since = waiting.get("since") if str(waiting.get("reason") or "").startswith(GRAPH_REASON) else None
+        if since and datetime.fromisoformat(since) < datetime.now(UTC) - timedelta(minutes=GRAPH_WAIT_MINUTES):
+            emit(run_id, "status", f"Going on after waiting {GRAPH_WAIT_MINUTES} minutes for the code graph: {behind}. "
+                                   "Its facts may miss the latest merges", stage)
+        else:
+            raise Waiting(behind)
     wanted = _wanted(run, monolith)
     repo = _norm(monolith)
     with session_scope() as s:
@@ -171,8 +184,32 @@ def hold(run_id: str, stage: str) -> None:
         return hold(run_id, stage)  # released meanwhile: reserve now
     _clear_wait(run_id)
     if wanted:
+        _mark(run_id, len(wanted))
         emit(run_id, "log", f"Reserved {len(wanted)} monolith file(s) this run will change, until its change is "
                             f"merged: {', '.join(sorted(wanted)[:10])}{' …' if len(wanted) > 10 else ''}", stage)
+    else:
+        why = ("the code graph found none of the feature's code (are its entry points registered and matched? "
+               "Code graph → Sync status)" if _graph_on(run.project) else
+               "there is no code graph, and the run's inputs name no paths")
+        _mark(run_id, 0, why)
+        emit(run_id, "status", f"Warning: no monolith files are reserved for this run, as {why}. Another run may change "
+                               "the same files meanwhile", stage)
+
+
+def _mark(run_id: str, files: int, warning: str | None = None) -> None:
+    """Record that the run took its files (or found none to take), so its later steps don't try again."""
+    with session_scope() as s:
+        run = s.get(Run, run_id)
+        run.delivery = {**(run.delivery or {}), "reservation": {"at": utcnow().isoformat(), "files": files,
+                                                               **({"warning": warning} if warning else {})}}
+
+
+def _unmark(run_id: str) -> None:
+    """The run's files were released: a later step that changes the monolith reserves again."""
+    with session_scope() as s:
+        run = s.get(Run, run_id)
+        if run is not None and (run.delivery or {}).get("reservation"):
+            run.delivery = {k: v for k, v in run.delivery.items() if k != "reservation"}
 
 
 def _refresh_blockers(run_ids: set[str]) -> None:
@@ -232,6 +269,8 @@ def release(run_id: str, why: str, repository: str | None = None) -> int:
         rows = [r for r in rows if repository is None or _norm(r.repository) == _norm(repository)]
         for r in rows:
             r.released_at, r.released_why = utcnow(), why[:255]
+    if rows or repository is None:
+        _unmark(run_id)
     if rows:
         emit(run_id, "log", f"Released the {len(rows)} monolith file(s) this run held: {why}")
     return len(rows)

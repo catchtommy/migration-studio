@@ -19,6 +19,29 @@ def resolve(repo: Path, ref: str) -> str:
     return _git(repo, "rev-parse", "--verify", f"{ref}^{{commit}}").decode().strip()
 
 
+def fetch(repo: Path) -> None:
+    """Bring the copy up to date with its remotes: a bare mirror's branches and tags, a clone's remote branches.
+    Credentials come from the copy's own git setup (a credential helper, an SSH key), as for any git command."""
+    _git(repo, "fetch", "--quiet", "--all", "--tags", "--prune")
+
+
+def clone_mirror(url: str, path: Path) -> None:
+    """A bare mirror of a repository, to read its commits from (credentials: this machine's git setup)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    done = subprocess.run(["git", "clone", "--quiet", "--mirror", "--", url, str(path)], capture_output=True)
+    if done.returncode != 0:
+        raise GitError(f"git clone {url} failed: {done.stderr.decode(errors='replace').strip()}")
+
+
+def add_remote(repo: Path, name: str, url: str) -> None:
+    _git(repo, "remote", "add", name, url)
+
+
+def is_ancestor(repo: Path, ancestor: str, descendant: str) -> bool:
+    return subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", ancestor, descendant],
+                          capture_output=True).returncode == 0
+
+
 def files(repo: Path, sha: str) -> list[tuple[str, str]]:
     """(path, blob sha) of every file at the commit."""
     out = []

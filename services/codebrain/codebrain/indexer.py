@@ -3,6 +3,8 @@ files the commit has, then resolve its references into edges. The baseline index
 the same call: a sync only parses what the merge changed."""
 
 import logging
+import re
+import threading
 from pathlib import Path
 
 from sqlalchemy import delete, insert, select
@@ -92,17 +94,65 @@ def _parse_new(s, repo_path: Path, files: list[tuple[str, str]]) -> int:
     return len(new)
 
 
+FULL_SHA = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?$")
+
+
+def _resolve(s, repo: Repo, repo_path: Path, ref: str) -> str:
+    """The commit `ref` names. A branch or tag is fetched first (its latest); a commit the copy doesn't have yet (a
+    merge CI reports) is fetched for. A copy that can't be fetched (offline) is read as it is."""
+    if FULL_SHA.match(ref):
+        try:
+            return gitsrc.resolve(repo_path, ref)
+        except gitsrc.GitError:
+            pass  # not fetched yet: fetch, below
+    fetch_error = None
+    try:
+        gitsrc.fetch(repo_path)
+    except gitsrc.GitError as e:
+        fetch_error = str(e)
+    try:
+        return gitsrc.resolve(repo_path, ref)
+    except gitsrc.GitError as e:
+        message = f"{ref} isn't in {repo.repo_id}'s copy at {repo_path}" + (
+            f", and fetching it failed: {fetch_error}" if fetch_error else " even after fetching it")
+        repo.sync_status, repo.sync_error = "failed", message[:4000]
+        s.commit()
+        raise IndexingError(message) from e
+
+
+def _advance(repo: Repo, repo_path: Path, sha: str) -> None:
+    """The repository's synced commit moves forward only: indexing an older commit (a run's pinned commit, a release
+    branch) adds its snapshot without making the graph's default answers older."""
+    current = repo.synced_sha
+    if current is None or current == sha or gitsrc.is_ancestor(repo_path, current, sha):
+        repo.synced_sha = sha
+    repo.sync_status, repo.sync_error = "synced", None
+
+
+_repo_locks: dict[tuple[str, str], threading.Lock] = {}
+_repo_locks_guard = threading.Lock()
+
+
 def index(project: str, repo_id: str, ref: str) -> dict:
-    """Index the repository at a commit (or a branch/tag, resolved to its commit). Returns the snapshot's stats."""
+    """Index the repository at a commit (or a branch/tag, resolved to its commit). Returns the snapshot's stats.
+    One commit of a repository at a time: two merges synced together share the files they both add, which the
+    second then finds parsed (instead of both inserting them)."""
+    with _repo_locks_guard:
+        lock = _repo_locks.setdefault((project, repo_id), threading.Lock())
+    with lock:
+        return _index(project, repo_id, ref)
+
+
+def _index(project: str, repo_id: str, ref: str) -> dict:
     with session() as s:
         repo = s.execute(select(Repo).where(Repo.project == project, Repo.repo_id == repo_id)).scalar()
         if repo is None:
             raise IndexingError(f"Unknown repository {repo_id!r} in project {project!r}")
         repo_path = Path(repo.path)
-        sha = gitsrc.resolve(repo_path, ref)
+        sha = _resolve(s, repo, repo_path, ref)
         snap = s.execute(select(Snapshot).where(Snapshot.repo_pk == repo.id, Snapshot.sha == sha)).scalar()
         if snap is not None and snap.status == "ready":
-            repo.synced_sha, repo.sync_status, repo.sync_error = sha, "synced", None
+            _advance(repo, repo_path, sha)
             return {"sha": sha, **(snap.stats or {}), "reused": True}
         if snap is None:
             snap = Snapshot(repo_pk=repo.id, sha=sha)
@@ -124,8 +174,7 @@ def index(project: str, repo_id: str, ref: str) -> dict:
             stats = {"files": len(manifest), "parsed": parsed, **resolve_snapshot(s, snap_id)}
             snap = s.get(Snapshot, snap_id)
             snap.status, snap.stats, snap.finished_at = "ready", stats, utcnow()
-            repo = s.get(Repo, repo_pk)
-            repo.synced_sha, repo.sync_status, repo.sync_error = sha, "synced", None
+            _advance(s.get(Repo, repo_pk), repo_path, sha)
         return {"sha": sha, **stats, "reused": False}
     except Exception as e:
         with session() as s:

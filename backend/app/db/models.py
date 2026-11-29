@@ -117,6 +117,19 @@ class RunJob(Base):
     finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
 
 
+class RunWorker(Base):
+    """An agent worker that is running (app/worker.py): it says so every heartbeat, busy or idle, so the run page can
+    tell "waiting for a free worker" from "no worker is running"."""
+
+    __tablename__ = "run_workers"
+
+    worker_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    slots: Mapped[int] = mapped_column(Integer, default=0)
+    busy: Mapped[int] = mapped_column(Integer, default=0)
+    started_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    last_seen: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
 class FileReservation(Base):
     """A monolith file a run's steps will change, held from its first step that changes code until its change is
     merged (app/reservations.py): another run that would change it waits meanwhile."""

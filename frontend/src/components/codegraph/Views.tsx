@@ -116,6 +116,10 @@ function Entries({ entries }: { entries: TraceEntry[] }) {
               <Link className="font-mono text-xs text-accent hover:underline" to={`/code-graph?tab=explorer&node=${encodeURIComponent(node.ref)}`} title={citation(node) ?? undefined}>
                 {e.name}
               </Link>
+            ) : e.pending ? (
+              <span className="font-mono text-xs text-subtle" title="This run's code, not merged yet: the code graph has it once it is merged and synced">
+                {e.name} <span className="font-sans">(not merged yet)</span>
+              </span>
             ) : (
               <span className={`font-mono text-xs ${e.nodes ? "text-bad" : ""}`} title={e.nodes ? "Not found in the code graph" : undefined}>
                 {e.name}
@@ -145,10 +149,13 @@ export function TraceView() {
 export function TraceTable({ trace }: { trace: FeatureTrace }) {
   if (!trace.available) return <p className="text-sm text-subtle">{trace.message}</p>;
   const gaps = trace.items.filter((i) => i.gaps.length).length;
+  // Monolith integration maps the messages back to the monolith's calls: shown once that step has run
+  const integration = (trace.ran ?? []).includes("integration") || trace.items.some((i) => i.integration.length);
   return (
     <div className="space-y-2">
       <p className="text-sm">
         {trace.items.length} ids · {gaps ? <span className="text-warn">{gaps} with gaps</span> : <span className="text-ok">no gaps</span>}
+        {!!trace.pending && <span className="text-subtle"> · {trace.pending} names of this run's code not merged yet (linked once merged and synced)</span>}
         {trace.run_id && (
           <>
             {" · from "}
@@ -168,6 +175,7 @@ export function TraceTable({ trace }: { trace: FeatureTrace }) {
               <th className="py-1 pr-3 font-normal">Module</th>
               <th className="py-1 pr-3 font-normal">Service</th>
               <th className="py-1 pr-3 font-normal">Tests</th>
+              {integration && <th className="py-1 pr-3 font-normal">Integration</th>}
               <th className="py-1 font-normal">Gaps</th>
             </tr>
           </thead>
@@ -192,6 +200,11 @@ export function TraceTable({ trace }: { trace: FeatureTrace }) {
                 <td className="py-1.5 pr-3">
                   <Entries entries={i.tests} />
                 </td>
+                {integration && (
+                  <td className="py-1.5 pr-3">
+                    <Entries entries={i.integration} />
+                  </td>
+                )}
                 <td className="py-1.5 text-xs text-warn">
                   {i.gaps.map((g) => (
                     <p key={g}>{g}</p>

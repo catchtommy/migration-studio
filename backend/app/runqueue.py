@@ -21,7 +21,7 @@ from datetime import timedelta
 from sqlalchemy import and_, func, or_, select, update
 
 from app.config import settings
-from app.db.models import Run, RunJob, utcnow
+from app.db.models import Run, RunJob, RunWorker, utcnow
 from app.db.session import emit, session_scope
 
 log = logging.getLogger(__name__)
@@ -166,6 +166,28 @@ def heartbeat(worker_id: str, job_ids: list[int]) -> None:
                   .values(lease_expires_at=utcnow() + timedelta(seconds=settings.lease_seconds)))
 
 
+def worker_alive(worker_id: str, slots: int, busy: int) -> None:
+    """A worker says it is running (every heartbeat, busy or idle)."""
+    with session_scope() as s:
+        row = s.get(RunWorker, worker_id) or RunWorker(worker_id=worker_id, started_at=utcnow())
+        row.slots, row.busy, row.last_seen = slots, busy, utcnow()
+        s.add(row)
+
+
+def worker_gone(worker_id: str) -> None:
+    with session_scope() as s:
+        s.query(RunWorker).filter(RunWorker.worker_id == worker_id).delete()
+
+
+def live_workers(s=None) -> int:
+    """How many workers said they were running within the last three heartbeats."""
+    since = utcnow() - timedelta(seconds=3 * settings.heartbeat_seconds)
+    if s is None:
+        with session_scope() as s2:
+            return live_workers(s2)
+    return s.scalar(select(func.count(RunWorker.worker_id)).where(RunWorker.last_seen >= since)) or 0
+
+
 def finish(job_id: int, error: str | None = None) -> None:
     """The worker is done with the job (the run's own status says how the run went)."""
     with session_scope() as s:
@@ -225,4 +247,5 @@ def state(run_id: str) -> dict | None:
         if row.status == "queued":
             position = s.scalar(select(func.count(RunJob.id)).where(RunJob.status == "queued",
                                                                      RunJob.id <= row.id))
-        return {"status": row.status, "position": position, "worker": row.worker_id, "attempts": row.attempts}
+        return {"status": row.status, "position": position, "worker": row.worker_id, "attempts": row.attempts,
+                "workers": live_workers(s), "since": row.created_at.isoformat()}

@@ -74,6 +74,7 @@ class Worker:
         with self._lock:
             jobs = list(self._jobs)
         runqueue.heartbeat(self.id, jobs)
+        runqueue.worker_alive(self.id, self.slots, len(jobs))
 
     def run(self) -> None:
         """Claim and execute jobs until stopped."""
@@ -86,6 +87,7 @@ class Worker:
                 except Exception:  # noqa: BLE001 - the database may be back at the next beat
                     log.exception("Renewing worker %s's claims failed", self.id)
 
+        self.heartbeat()  # seen at once, not a heartbeat later
         threading.Thread(target=beat, name="heartbeat", daemon=True).start()
         while not self.stopping.is_set():
             try:
@@ -106,6 +108,10 @@ class Worker:
                 runqueue.release(job_id)
             except Exception:  # noqa: BLE001 - its claim expires instead
                 log.exception("Giving job %s back failed", job_id)
+        try:
+            runqueue.worker_gone(self.id)
+        except Exception:  # noqa: BLE001 - its row ages out instead
+            log.exception("Removing worker %s's row failed", self.id)
         log.info("Agent worker %s stopped; %d unfinished job(s) given back", self.id, len(jobs))
 
 

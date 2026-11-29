@@ -22,6 +22,8 @@ COLUMN = {"modular_monolith": "module", "monolith_orchestrator": "module", "micr
           "orchestrator_service": "service", "modernise_and_test": "service", "independent_tests": "tests",
           "orchestrator_tests": "tests", "monolith_integration": "integration"}
 COLUMNS = ("legacy", "module", "service", "tests")
+# Which side of the migration each column's code is in: the monolith (its module, the integration) or the services
+SIDE = {"module": "monolith", "integration": "monolith", "service": "service", "tests": "service"}
 SECTION_OF = {"FR": 5, "BR": 6, "MSG": 9}
 
 
@@ -57,6 +59,32 @@ def latest_run(project: str, domain: str, key: str) -> str | None:
     with session_scope() as s:
         runs = [s.get(Run, i) for i in ids]
         return max(runs, key=lambda r: r.created_at).id
+
+
+def merged_sides(run_id: str) -> dict[str, bool]:
+    """Whether the run's code is merged, per side: the monolith (its monolith merge request) and the services (any of
+    their pull requests). The graph holds merged code only: until then the run's module, service and tests aren't in
+    it, which isn't a gap. Repositories on no platform the Studio reads can't say: taken as not merged."""
+    from app import delivery
+    from app.db.models import Run
+    from app.db.session import session_scope
+
+    with session_scope() as s:
+        run = s.get(Run, run_id)
+        if run is None:
+            return {"monolith": False, "service": False}
+        monolith = (delivery.run_repository(run) or (run.legacy or {}).get("url") or "").rstrip("/").removesuffix(".git")
+        records = list(((run.delivery or {}).get("repos") or {}).values())
+
+    def side(record: dict) -> str:
+        url = (record.get("repository") or "").rstrip("/").removesuffix(".git")
+        return "monolith" if monolith and url == monolith else "service"
+
+    merged = {"monolith": False, "service": False}
+    for record in records:
+        if (record.get("pull_request") or {}).get("state") == "merged":
+            merged[side(record)] = True
+    return merged
 
 
 def build(project: str, domain: str, key: str) -> dict:
@@ -100,10 +128,17 @@ def build(project: str, domain: str, key: str) -> dict:
         else:
             message = result.message
 
+    merged = merged_sides(run_id)
+
     def column(id_: str, kind_: str) -> list[dict]:
         found = legacy.get(id_, []) if kind_ == "legacy" else covered.get(id_, {}).get(kind_, [])
-        return [{"name": n, "nodes": resolved.get(n), "resolved": n in resolved and bool(resolved[n])}
-                for n in dict.fromkeys(found)]
+        out = []
+        for n in dict.fromkeys(found):
+            ok = n in resolved and bool(resolved[n])
+            # this run's own code, not merged yet: the graph can't have it (no gap)
+            pending = bool(resolved) and not ok and kind_ in SIDE and not merged[SIDE[kind_]]
+            out.append({"name": n, "nodes": resolved.get(n), "resolved": ok, "pending": pending})
+        return out
 
     items = []
     for id_ in ids:
@@ -121,7 +156,8 @@ def build(project: str, domain: str, key: str) -> dict:
                 row["gaps"].append(gap)
         if resolved:
             row["gaps"] += [f"`{e['name']}` isn't in the code graph" for c in (*COLUMNS, "integration")
-                            for e in row[c] if not e["resolved"]]
+                            for e in row[c] if not e["resolved"] and not e["pending"]]
         items.append(row)
+    pending = sum(1 for i in items for c in (*COLUMNS, "integration") for e in i[c] if e["pending"])
     return {"available": True, "run_id": run_id, "graph_sha": graph_sha, "columns": [*COLUMNS, "integration"],
-            "ran": sorted(ran), "message": message, "items": items}
+            "ran": sorted(ran), "message": message, "items": items, "merged": merged, "pending": pending}

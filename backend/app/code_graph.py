@@ -14,12 +14,17 @@ from sqlalchemy import select
 
 from app import projects, settings_store
 from app.codebrain import get_codebrain
-from app.codebrain.models import AnchorReport, BrainStatus, DomainAnchor, FeatureAnchor, FeatureRef
+from app.codebrain.models import (AnchorReport, BrainStatus, DomainAnchor, FeatureAnchor, FeatureRef,
+                                  RepoRegistration)
 from app.db.models import CodeGraphState, Domain, Feature
 from app.db.session import session_scope
 
 log = logging.getLogger(__name__)
 
+# The project settings the domains' anchors are worked out from: a change registers them again (a new graph, the
+# modules' folders or packages renamed)
+ANCHOR_SETTINGS = ("codebrain_provider", "codebrain_url", "base_package_prefix", "domain_module_dir_pattern",
+                   "orchestrator_module_dir_pattern")
 DELAY_SECONDS = 2.0  # changes made together (a feature list approved, several edits) are registered once
 RESERVED = {"_monolith"}  # discovery's own domain, not a business domain
 
@@ -62,6 +67,39 @@ def _module_paths(project: str, domain: str) -> list[str]:
     return [domain_modules.pattern_path(project, kind, domain) for kind in ("domain", "orchestrator")]
 
 
+def service_repos(project: str) -> list[RepoRegistration]:
+    """Each domain's service repositories, from its Agent inputs (the agents that work in a service: lifting the
+    module, the orchestrator service, modernisation, the acceptance tests), with the domain they serve. The project's
+    mirror of one is passed as a copy the graph can read when it is on this machine."""
+    import re
+
+    from app import delivery, repos
+
+    agents = [a for a in delivery.CODE_AGENTS if a not in delivery.MONOLITH_AGENTS]
+    monolith = settings_store.get_project(project).get("monolith_repo") or ""
+    with session_scope() as s:
+        domains = [d.key for d in s.scalars(select(Domain).where(Domain.project == project))
+                   if d.key not in RESERVED]
+    found: dict[str, RepoRegistration] = {}
+    taken: set[str] = set()
+    for domain in domains:
+        inputs = delivery.domain_inputs(project, domain)
+        for agent in agents:
+            url, _base, _from = delivery.agent_repository(inputs, agent)
+            if not url or delivery._same(url, monolith):
+                continue
+            key = url.strip().rstrip("/").removesuffix(".git").lower()
+            if key in found:
+                continue  # several agents (or domains) in one repository: registered once, for the first domain
+            name = re.sub(r"[^a-z0-9._-]+", "-", key.rsplit("/", 1)[-1]).strip("-") or "service"
+            repo_id = name if name not in taken else f"{name}-{domain}"
+            taken.add(repo_id)
+            mirror = repos.mirror_dir(project, url)
+            found[key] = RepoRegistration(repo_id=repo_id, role="service", domain=domain, url=url,
+                                          path=str(mirror) if mirror.exists() else None)
+    return list(found.values())
+
+
 def register(project: str) -> AnchorReport | None:
     """Register the project's domains and features with its graph now, and keep what it said. None: no graph."""
     if not enabled(project):
@@ -76,11 +114,24 @@ def register(project: str) -> AnchorReport | None:
         report, error = None, str(e)
     if report is not None and not report.available:
         error = report.message
+    registered = None
+    try:  # each domain's services: indexed and followed by the graph without registering them by hand
+        wanted = service_repos(project)
+        if wanted:
+            registered = brain.register_repos(project, wanted)
+            failed = [r for r in registered.repos if r.get("status") == "failed"]
+            if failed or not registered.available:
+                problem = "; ".join(f"{r['repo_id']}: {r.get('message')}" for r in failed) or registered.message
+                error = f"{error + '; ' if error else ''}Service repositories not registered: {problem}"
+    except Exception as e:  # noqa: BLE001 - the anchors are registered; the repositories next time
+        log.exception("Registering project %s's service repositories with its code graph failed", project)
+        error = f"{error + '; ' if error else ''}Service repositories not registered: {e}"
     with session_scope() as s:
         state = s.get(CodeGraphState, project) or CodeGraphState(project=project, provider=brain.name)
         state.provider = brain.name
         if report is not None and report.available:
-            state.report = report.model_dump(mode="json")
+            state.report = {**report.model_dump(mode="json"),
+                            "repositories": registered.repos if registered is not None else []}
         state.error = error
         s.add(state)
     return report

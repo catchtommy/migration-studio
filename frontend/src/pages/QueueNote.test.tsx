@@ -18,6 +18,11 @@ describe("QueueNote", () => {
     expect(screen.getByText(/continuing from the last finished step/)).toBeInTheDocument();
   });
 
+  it("says when no worker is running at all", () => {
+    render(<QueueNote queue={{ status: "queued", position: 1, worker: null, attempts: 0, workers: 0 }} />);
+    expect(screen.getByRole("alert")).toHaveTextContent("none is running: start one with python -m app.worker");
+  });
+
   it("names the worker executing it", () => {
     render(<QueueNote queue={{ status: "claimed", position: null, worker: "vm1-4242", attempts: 1 }} />);
     expect(screen.getByText("On agent worker vm1-4242")).toBeInTheDocument();

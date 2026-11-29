@@ -12,7 +12,7 @@ import urllib.request
 from pydantic import BaseModel, ValidationError
 
 from app.codebrain.models import (AnchorReport, BrainResult, BrainStatus, DomainAnchor, DomainMapResult, GraphDiff,
-                                  GraphView, ResolveResult, SourceResult, FeatureAnchor, FeaturePack,
+                                  GraphView, RepoReport, ResolveResult, SourceResult, FeatureAnchor, FeaturePack,
                                   FeatureRef, FileRef, ImpactResult, ModuleStateResult, ParityResult, ReuseResult,
                                   SyncTicket, TaskPack)
 
@@ -97,6 +97,10 @@ class HttpCodeBrain:
         body = {"project": project, "domains": [d.model_dump() for d in domains],
                 "features": [f.model_dump() for f in features]}
         return self._call(AnchorReport, "PUT", "/v1/anchors", body=body)
+
+    def register_repos(self, project, repos) -> RepoReport:
+        return self._call(RepoReport, "PUT", "/v1/repos",
+                          body={"project": project, "repos": [r.model_dump() for r in repos]})
 
     def parity(self, project: str, domain: str) -> ParityResult:
         path = f"/v1/domains/{urllib.parse.quote(domain, safe='')}/parity"

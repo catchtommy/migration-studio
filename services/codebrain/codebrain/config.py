@@ -10,9 +10,14 @@ def database_url() -> str:
     url = os.environ.get("CODEBRAIN_DATABASE_URL", "")
     if url:
         return url
+    return f"sqlite:///{data_dir() / 'codebrain.db'}"
+
+
+def data_dir() -> Path:
+    """CODEBRAIN_DATA_DIR: its SQLite file (when no database is set) and the mirrors it clones itself."""
     data = Path(os.environ.get("CODEBRAIN_DATA_DIR", Path(__file__).resolve().parents[1] / "data"))
     data.mkdir(parents=True, exist_ok=True)
-    return f"sqlite:///{data / 'codebrain.db'}"
+    return data
 
 
 def token() -> str:

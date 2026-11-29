@@ -236,4 +236,16 @@ class ResolveResult(BrainResult):
     found: dict[str, list[GraphNode]] = Field(default_factory=dict)
 
 
+class RepoRegistration(BaseModel):
+    repo_id: str
+    role: RepoRole = "service"
+    domain: str | None = None
+    url: str = ""
+    path: str | None = None  # a copy the Code Brain can read (the Studio's mirror on a shared disk)
+
+
+class RepoReport(BrainResult):
+    repos: list[dict] = Field(default_factory=list)  # {"repo_id", "url", "status": added|updated|failed, "message"}
+
+
 TaskPack.model_rebuild()

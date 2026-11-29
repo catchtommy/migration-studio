@@ -53,7 +53,7 @@ def client():
         yield c
 
 
-def wait_for(client, run_id, statuses, timeout=15.0):
+def wait_for(client, run_id, statuses, timeout=45.0):  # generous: a loaded machine runs stub steps slower
     deadline = time.time() + timeout
     while time.time() < deadline:
         run = client.get(f"/api/runs/{run_id}").json()

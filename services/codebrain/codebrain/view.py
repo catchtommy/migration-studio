@@ -78,6 +78,7 @@ def search(project: str, q: str, kinds: list[str] | None = None, repo: str | Non
                                                                   func.lower(Node.fqn).like(like)).limit(limit))
                          .scalars() if t.id not in seen_tables]
                 seen_tables |= {t.id for t in rows if t.kind == "table"}
+            g.prefetch(rows)
             out += [_node(g, n) for n in rows]
         exact = q.lower()
         out.sort(key=lambda n: (n["name"].lower() != exact, not n["name"].lower().startswith(exact), len(n["name"])))
@@ -113,6 +114,7 @@ def neighbors(project: str, ref: str, direction: str = "both", kinds: list[str] 
             frontier = [n for n in new if n in nodes]
             if len(nodes) >= LIMIT:
                 break
+        g.prefetch(nodes.values())
         kept = [e for e in edges.values() if e.src in nodes and e.dst in nodes]
         cut = len(nodes) >= LIMIT
         return _result(True, f"Cut at {LIMIT} nodes: expand from a node to see more" if cut else "", g.snap.sha,
@@ -139,6 +141,7 @@ def subgraph(project: str, domain: str, key: str, sha: str | None = None) -> dic
             if not starts:
                 continue
             nodes, depth, _, edges = _slice(g, _entry(g, starts))
+            g.prefetch(nodes.values())
             out_nodes += [{**_node(g, n), "depth": depth[nid], "entry": nid in {x.id for x in starts}}
                           for nid, n in nodes.items()]
             out_edges += [_edge(e, g) for e in edges if e.src in nodes and e.dst in nodes]
@@ -246,7 +249,9 @@ def domain_map(project: str) -> dict:
                     counts[g.repo.domain]["service"] += len(g.nodes(Node.kind == "endpoint"))
                 continue
             domain_of: dict[int, str] = {}
-            for n in g.nodes(Node.kind.in_(("class", "interface", "enum", "method", "endpoint"))):
+            code_nodes = g.nodes(Node.kind.in_(("class", "interface", "enum", "method", "endpoint")))
+            g.prefetch(code_nodes)
+            for n in code_nodes:
                 module = g.module_of(n)
                 if module is not None:
                     domain = module[0]

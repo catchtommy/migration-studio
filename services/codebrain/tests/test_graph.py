@@ -113,7 +113,11 @@ def test_impact_callers_hotspots_and_shared_tables(monolith):
     assert ("ReportService.report", "calls Util.stamp") in callers
     # tables the rest of the code uses too: CUSTOMER (listCustomers), LOAN (selectLoan, behind LoanService.find)
     assert {c["name"] for c in result["callers"] if c["kind"] == "table"} == {"CUSTOMER", "LOAN"}
-    assert [h["reason"] for h in result["hotspots"]] == ["Util.stamp: 3 callers outside the feature"]
+    assert "Util.stamp: 3 callers outside the feature" in [h["reason"] for h in result["hotspots"]]
+    # Util.java is shared code: a hotspot, not one of the feature's files to reserve
+    shared = {h["path"].rsplit("/", 1)[-1]: h["reason"] for h in result["hotspots"] if h["reason"].startswith("shared")}
+    assert shared == {"Util.java": "shared: used by 3 classes outside the feature (not one of its files to reserve)"}
+    assert "Util.java" not in {f["path"].rsplit("/", 1)[-1] for f in result["files"]}
     assert ("BatchJob.run", "calls LoanService.create, LoanServiceImpl.create, Util.stamp") in callers
     reasons = {(f["path"].rsplit("/", 1)[-1], f["reason"]) for f in result["files"]}
     assert ("LoanServiceImpl.java", "in the feature's code") in reasons

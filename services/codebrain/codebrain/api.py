@@ -79,6 +79,19 @@ class RepoIn(BaseModel):
     domain: str | None = None  # the domain a service repository serves
 
 
+class RepoRegistration(BaseModel):
+    repo_id: str
+    role: str = "service"
+    domain: str | None = None
+    url: str = ""
+    path: str | None = None  # a copy this service can read; else it clones one from the URL
+
+
+class ReposIn(BaseModel):
+    project: str
+    repos: list[RepoRegistration]
+
+
 class ModuleStateIn(BaseModel):
     project: str
     state: str  # active | deprecated
@@ -191,6 +204,13 @@ def sync(body: SyncAsk) -> dict:
 @app.get("/v1/status", dependencies=guard)
 def status(project: str) -> dict:
     return query.status(project)
+
+
+@app.put("/v1/repos", dependencies=guard)
+def register_repos(body: ReposIn) -> dict:
+    if any(r.role not in ("monolith", "service") for r in body.repos):
+        raise HTTPException(422, "role is monolith or service")
+    return query.register_repos(body.project, [r.model_dump() for r in body.repos])
 
 
 @app.put("/admin/repos", dependencies=guard)

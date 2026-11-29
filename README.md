@@ -607,11 +607,13 @@ With a code graph connected (Project settings → Code graph, `services/codebrai
 - **Feature flow**: a feature's code from its entry points down to the SQL and tables, as a diagram and a cited list.
 - **Trace**: each requirement, rule and message of a feature's functional specification, from the legacy code that
   does it (as-is.md) to the module, the service and the tests that cover it (the steps' Functional coverage tables),
-  each name resolved to code by the graph; gaps highlighted.
+  each name resolved to code by the graph; gaps highlighted. The run's own module, service and test code shows as
+  "not merged yet" until its merge request is merged and synced (the graph holds merged code only), not as a gap.
 - **Domain map**: how much of each domain's code is still legacy, carved into its module, or in its service; the calls
   between domains and the tables they share.
 - **Changes**: files and types added, changed and removed between two indexed commits (what carving out a module moved).
-- **Sync status**: each repository's synced commit and the domains' anchors.
+- **Sync status**: each repository's synced commit (and the domain a service serves) and the domains' anchors. The
+  Studio registers each domain's service repositories with the graph itself, from the domains' Agent inputs.
 
 A domain's page has a **Module & service** tab: its module's endpoints paired with its service's (what the parity tests
 compare and the canary switch routes between), and **Deprecate the module** once all its traffic is on the service.
@@ -826,7 +828,8 @@ repositories' own pipelines tell the code graph (templates in `ci/`).
 **Two runs never change the same monolith files at once.** When a run reaches its first step that changes the
 monolith (after its branches are confirmed), it reserves the files its steps will change: with a code graph, the
 feature's files and the files calling into them (to reroute), from the graph's impact analysis; with or without one,
-the paths named in the run's inputs. Widely used code ("hotspots") is not reserved, or every run would wait. A run
+the paths named in the run's inputs. Shared code (a file three or more classes outside the feature use: utilities,
+common DAOs, generated helpers) is not reserved, or every run would wait; the graph lists it with the hotspots. A run
 that needs a file another run holds waits, showing which run and files, and tries again every minute without holding
 a worker; it holds its files until its monolith merge request is merged (or it completes without one, is deleted, or an
 admin releases them from its page). Before reserving, a run also waits while the code graph is behind the base branch,
@@ -923,8 +926,12 @@ after asking it to sync, so the impact analysis and task packs describe the code
   STUDIO_RUN_MODE=db backend/.venv/bin/python -m app.worker --slots 4   # another worker, here or elsewhere
   ```
 
-  Workers share the API's database and data folder (`STUDIO_DATA_DIR`: repository mirrors, workspaces) and secret
-  key. A run is queued when it reaches a step that changes code (usually when the design is approved); a worker takes
+  **Each worker needs the API's environment**, as it runs the same agents: `STUDIO_RUN_MODE=db`; the same database
+  (`STUDIO_DATABASE_URL`, or the data folder's `database.json`) and data folder (`STUDIO_DATA_DIR`: repository
+  mirrors, workspaces); the same `STUDIO_SECRET_KEY` (users' git tokens); `STUDIO_CODEBRAIN_TOKEN` when the code graph
+  asks for one; the AI provider's credentials (`ANTHROPIC_API_KEY`, or the Copilot CLI signed in on that machine); and
+  the proxy and certificate settings. A worker missing one fails its steps where the API's wouldn't. The run page
+  says when a run is queued but no worker is running. A run is queued when it reaches a step that changes code (usually when the design is approved); a worker takes
   it, executes until the next gate, question or review, and the run page shows where it is ("Waiting for an agent
   worker (2nd in the queue)", "On agent worker …"). Each person's runs execute at most `STUDIO_RUN_CAP_PER_USER`
   (2) code steps at once; the others wait. A worker renews its claim every `STUDIO_HEARTBEAT_SECONDS` (30); one

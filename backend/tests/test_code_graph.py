@@ -159,3 +159,55 @@ def test_steps_that_compare_module_and_service_get_the_parity_pairs(client, grap
     assert "### In the service only (nothing to compare in the module)" in brief and "DELETE /api/loans" in brief
     ctx.stage = "modular_monolith"
     assert "parity" not in code_facts_brief(ctx)
+
+
+def test_renaming_the_module_folders_registers_the_domains_again(client, graph):
+    assert client.post("/api/domains", json={"key": "cg-loan", "name": "Loans"}).status_code == 201
+    _wait_for_anchors(1)
+    before = len(_anchor_calls())
+    r = client.put(f"/api/projects/{projects.DEFAULT}/settings", json={"domain_module_dir_pattern": "modules/{domain}-domain"})
+    assert r.status_code == 200, r.text
+    try:
+        calls = _wait_for_anchors(before + 1)
+        domain = next(d for d in calls[-1]["body"]["domains"] if d["key"] == "cg-loan")
+        assert domain["module_paths"][0] == "modules/cg-loan-domain"
+        # a setting the anchors don't use: nothing registered
+        count = len(_anchor_calls())
+        client.put(f"/api/projects/{projects.DEFAULT}/settings", json={"event_topic_pattern": "{domain}.events"})
+        time.sleep(0.3)
+        assert len(_anchor_calls()) == count
+    finally:
+        settings_store.update_project(projects.DEFAULT, {"domain_module_dir_pattern": "{domain}-domain",
+                                                         "event_topic_pattern": "{domain}-events"})
+
+
+def test_each_domains_service_repositories_are_registered_with_the_graph(client, graph):
+    assert client.post("/api/domains", json={"key": "cg-loan", "name": "Loans"}).status_code == 201
+    svc = "https://dev.azure.com/bank/Loans/_git/loan-service"
+    Stub.answers[("PUT", "/v1/repos")] = (200, {**OK, "repos": [{"repo_id": "loan-service", "url": svc,
+                                                                 "status": "added", "message": ""}]})
+    inputs = {"microservice_scaffold": {"paths": [], "notes": "", "repository": svc, "base_branch": "main"},
+              "independent_tests": {"paths": [], "notes": "", "repository": svc + ".git", "base_branch": ""},
+              "modernise_and_test": {"paths": [], "notes": "",
+                                     "repository": "https://dev.azure.com/bank/Loans/_git/loan-modern"},
+              "orchestrator_service": {"paths": [], "notes": "",
+                                       "repository": "https://dev.azure.com/bank/Loans/_git/loan-orchestrator"}}
+    assert client.put("/api/domains/cg-loan", json={"agent_inputs": inputs}).status_code == 200
+    deadline = time.time() + 5
+    while not [c for c in Stub.seen if c["path"] == "/v1/repos"] and time.time() < deadline:
+        time.sleep(0.05)
+    sent = [c for c in Stub.seen if c["path"] == "/v1/repos"][-1]["body"]
+    assert sent["project"] == projects.DEFAULT
+    assert sorted((r["repo_id"], r["domain"], r["url"]) for r in sent["repos"]) == [
+        ("loan-modern", "cg-loan", "https://dev.azure.com/bank/Loans/_git/loan-modern"),
+        ("loan-orchestrator", "cg-loan", "https://dev.azure.com/bank/Loans/_git/loan-orchestrator"),
+        ("loan-service", "cg-loan", svc)]  # the service and its tests' repository: registered once
+    assert all(r["role"] == "service" and r["path"] is None for r in sent["repos"])  # no mirror here yet
+    time.sleep(0.2)
+    state = client.get("/api/code-graph").json()
+    assert state["anchors"]["report"]["repositories"][0]["repo_id"] == "loan-service"
+
+    Stub.answers[("PUT", "/v1/repos")] = (200, {**OK, "available": False, "message": "x", "repos": [
+        {"repo_id": "loan-service", "url": svc, "status": "failed", "message": "git clone failed: auth"}]})
+    state = client.post("/api/code-graph/connect").json()
+    assert "Service repositories not registered: loan-service: git clone failed: auth" in state["anchors"]["error"]

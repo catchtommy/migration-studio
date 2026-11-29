@@ -44,6 +44,44 @@ describe("TraceTable", () => {
     expect(screen.getByRole("link", { name: "its latest run" })).toHaveAttribute("href", "/runs/r1");
   });
 
+  it("shows the integration column once monolith integration has run", () => {
+    const withIntegration: FeatureTrace = {
+      ...trace,
+      ran: ["module", "integration"],
+      items: [{ ...trace.items[0], integration: [{ name: "LoanClient.approve", resolved: false, nodes: [] }] }],
+    };
+    const { rerender } = render(
+      <MemoryRouter>
+        <TraceTable trace={trace} />
+      </MemoryRouter>,
+    );
+    expect(screen.queryByText("Integration")).not.toBeInTheDocument();
+    rerender(
+      <MemoryRouter>
+        <TraceTable trace={withIntegration} />
+      </MemoryRouter>,
+    );
+    expect(screen.getByText("Integration")).toBeInTheDocument();
+    expect(screen.getByText("LoanClient.approve")).toBeInTheDocument();
+  });
+
+  it("shows the run's unmerged code as not merged yet, not as missing", () => {
+    const pendingTrace: FeatureTrace = {
+      ...trace,
+      pending: 1,
+      items: [{ ...trace.items[0], module: [{ name: "LoanApprovalService.approve", resolved: false, nodes: [], pending: true }], gaps: [] }],
+    };
+    render(
+      <MemoryRouter>
+        <TraceTable trace={pendingTrace} />
+      </MemoryRouter>,
+    );
+    expect(screen.getByText("no gaps")).toBeInTheDocument();
+    expect(screen.getByText("(not merged yet)")).toBeInTheDocument();
+    expect(screen.getByText("LoanApprovalService.approve", { exact: false })).not.toHaveClass("text-bad");
+    expect(screen.getByText(/1 names of this run's code not merged yet/)).toBeInTheDocument();
+  });
+
   it("says why there is no trace", () => {
     render(<TraceTable trace={{ available: false, message: "loan/approve has no migration run yet", items: [] }} />);
     expect(screen.getByText("loan/approve has no migration run yet")).toBeInTheDocument();

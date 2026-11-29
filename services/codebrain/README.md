@@ -27,7 +27,13 @@ commit after each merge; only the files that changed are parsed again.
 Its tables are created and upgraded by its own migrations (`codebrain/migrations`, version table
 `cg_alembic_version`) when it starts; a database from before migrations is taken as the baseline and upgraded.
 
-**Services and their domains.** Register each migrated service with the domain it serves:
+**Services and their domains.** The Studio registers each domain's service repositories itself (`PUT /v1/repos`), from
+the repositories in the domains' Agent inputs, whenever it registers the domains: id = the repository's name (e.g.
+`loan-service`) and the domain it serves. The Code Brain keeps its own mirror of each, in `CODEBRAIN_DATA_DIR/repos`,
+and never writes to anyone else's: cloned in the background from the Studio's mirror when it can read it (a shared
+disk: no credentials needed), else from the URL (this machine's git credentials), with the URL as a second remote so a
+merge the Studio hasn't fetched yet can still be fetched. It is then indexed at its default branch; Sync status shows
+"cloning", then "synced" or why it failed. One registered by hand keeps its id and its copy: by hand,
 `repo-add --project default --repo loan-service --role service --domain loan --path ...`.
 
 ## Where code stands in a domain's migration

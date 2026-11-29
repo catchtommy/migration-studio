@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
-from app import auth, projects, repos, settings_store
+from app import auth, code_graph, projects, repos, settings_store
 from app.auth import CurrentUser, current_user, require_admin, require_global
 from app.db.models import Project, ProjectMember, Role, Run, User
 from app.db.session import session_scope
@@ -163,7 +163,8 @@ def get_settings(key: str, user: CurrentUser = Depends(current_user)) -> dict:
 @router.put("/{key}/settings")
 def update_settings(key: str, values: dict[str, Any], user: CurrentUser = Depends(current_user)) -> dict:
     _access(key, user, "project.manage")
-    before = settings_store.get_project(key)["monolith_repo"]
+    earlier = settings_store.get_project(key)
+    before = earlier["monolith_repo"]
     if values.get("default_workflow"):
         from app import workflow_store
         with projects.use(key):
@@ -177,6 +178,8 @@ def update_settings(key: str, values: dict[str, Any], user: CurrentUser = Depend
         # A new repository: clone it to the server now (in the background), which also shows at once on the Project
         # page whether the URL and credentials work, and the first run doesn't wait for the clone.
         repos.fetch_in_background(key, user.id)
+    if any(saved.get(k) != earlier.get(k) for k in code_graph.ANCHOR_SETTINGS):
+        code_graph.schedule(key)  # the domains' anchors (their modules' folders and packages) follow these settings
     return saved
 
 

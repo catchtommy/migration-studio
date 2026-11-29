@@ -119,6 +119,35 @@ paths:
       parameters: [{$ref: '#/components/parameters/Project'}]
       responses:
         '200': {description: Status, content: {application/json: {schema: {$ref: '#/components/schemas/BrainStatus'}}}}
+  /v1/repos:
+    put:
+      summary: Register the repositories the Studio knows (each domain's services), by URL; a copy to read if shared
+      description: |
+        One already registered with the same URL keeps its id (and gets the domain). Without a readable `path` the
+        Code Brain clones its own mirror from the URL. A repository never synced is indexed at its default branch.
+      operationId: registerRepos
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [project, repos]
+              properties:
+                project: {type: string}
+                repos:
+                  type: array
+                  items:
+                    type: object
+                    required: [repo_id]
+                    properties:
+                      repo_id: {type: string}
+                      role: {type: string, enum: [monolith, service], default: service}
+                      domain: {type: string, nullable: true}
+                      url: {type: string}
+                      path: {type: string, nullable: true}
+      responses:
+        '200': {description: Registered, content: {application/json: {schema: {$ref: '#/components/schemas/RepoReport'}}}}
   /v1/domains/{domain}/parity:
     get:
       summary: The domain module's endpoints (in the monolith) paired with its service's, and what one side lacks
@@ -502,3 +531,17 @@ components:
         - type: object
           properties:
             found: {type: object, additionalProperties: {type: array, items: {$ref: '#/components/schemas/GraphNode'}}}
+    RepoReport:
+      allOf:
+        - $ref: '#/components/schemas/BrainResult'
+        - type: object
+          properties:
+            repos:
+              type: array
+              items:
+                type: object
+                properties:
+                  repo_id: {type: string}
+                  url: {type: string}
+                  status: {type: string, enum: [added, updated, failed]}
+                  message: {type: string}
