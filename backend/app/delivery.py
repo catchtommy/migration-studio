@@ -13,6 +13,7 @@ before) with the chosen files, as the user and with their git credentials, and p
 into the base branch is up to the team's pull request process.
 """
 
+import logging
 import re
 import subprocess
 import threading
@@ -29,6 +30,8 @@ from app.db.models import Domain, Run, StageExecution, User
 from app.db.session import emit, session_scope
 from app.text import decode
 from app.tools import git_ops
+
+log = logging.getLogger(__name__)
 
 # Every migration runs on its own branch, cut from the base branch and merged into it by hand when done: features never
 # share a branch, so one never affects another's run (app/domain_modules.py).
@@ -407,8 +410,35 @@ def commit_needed(run_id: str, stage_key: str) -> dict | None:
         repo = next((r for r in run_repos(run) if r["key"] == key), None)
         if repo is None or not _pending(run, repo):
             return None
-        return {"kind": "commit", "stage": stage_key, "stage_title": stage["title"],
-                "repository": {k: repo[k] for k in ("key", "name", "url")}}
+        proposal = {"kind": "commit", "stage": stage_key, "stage_title": stage["title"],
+                    "repository": {k: repo[k] for k in ("key", "name", "url")}}
+        warnings = _deprecated_changes(run, repo)
+    if warnings:  # shown at the review (the node runs again when it's resumed: no log line, so no repeats)
+        proposal["warnings"] = warnings
+    return proposal
+
+
+def _deprecated_changes(run: Run, repo: dict) -> list[str]:
+    """What the step changed in a deprecated domain module of the monolith (code to delete, not to change), to point
+    out at the commit review. It doesn't stop the commit: a person decides."""
+    if not repo.get("root"):
+        return []
+    from app import code_graph
+
+    try:
+        path = Path(run.workspace) / repo["path"]
+        changed = git_ops.changed_files(path, repo["base_sha"], git_ops.head(path))
+        found = code_graph.in_deprecated_modules(run.project, changed)
+    except Exception:  # noqa: BLE001 - no warning rather than no review
+        log.exception("Checking run %s's change against the deprecated modules failed", run.id)
+        return []
+    by_domain: dict[str, list[str]] = {}
+    for f, domain in found.items():
+        by_domain.setdefault(domain, []).append(f)
+    return [f"{len(files)} file(s) changed in the {domain} domain's deprecated module (all its traffic is on its "
+            f"service: code to delete, not to change): {', '.join(sorted(files)[:5])}"
+            f"{f' and {len(files) - 5} more' if len(files) > 5 else ''}. Check the change is meant; new code calls "
+            f"the {domain} service instead." for domain, files in sorted(by_domain.items())]
 
 
 def repositories(run_id: str) -> list[dict]:

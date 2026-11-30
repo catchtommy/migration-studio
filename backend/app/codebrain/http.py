@@ -11,7 +11,7 @@ import urllib.request
 
 from pydantic import BaseModel, ValidationError
 
-from app.codebrain.models import (AnchorReport, BrainResult, BrainStatus, DomainAnchor, DomainMapResult, GraphDiff,
+from app.codebrain.models import (AnchorReport, BrainResult, BrainStatus, CodeMap, CoverageResult, DriftResult, EntryPoints, DomainAnchor, DomainMapResult, GraphDiff,
                                   GraphView, RepoReport, ResolveResult, SourceResult, FeatureAnchor, FeaturePack,
                                   FeatureRef, FileRef, ImpactResult, ModuleStateResult, ParityResult, ReuseResult,
                                   SyncTicket, TaskPack)
@@ -20,6 +20,7 @@ log = logging.getLogger(__name__)
 
 NAME = "http"
 TIMEOUT_SECONDS = 10.0
+COVERAGE_TIMEOUT_SECONDS = 120.0  # answers over a whole repository (coverage, the code map), once per commit
 
 
 class HttpCodeBrain:
@@ -33,7 +34,8 @@ class HttpCodeBrain:
         self.timeout = timeout
 
     def _call(self, result: type[BrainResult], method: str, path: str, query: dict | None = None,
-              body: BaseModel | dict | None = None, fallback: dict | None = None) -> BrainResult:
+              body: BaseModel | dict | None = None, fallback: dict | None = None,
+              timeout: float | None = None) -> BrainResult:
         """One call of the contract. `fallback`: the fields the result needs when the service gives none."""
         url = self.url + path
         if query:
@@ -48,7 +50,7 @@ class HttpCodeBrain:
             headers["Authorization"] = f"Bearer {self.token}"
         request = urllib.request.Request(url, data=data, headers=headers, method=method)
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:  # noqa: S310 - configured URL
+            with urllib.request.urlopen(request, timeout=timeout or self.timeout) as response:  # noqa: S310
                 answer = json.loads(response.read() or b"{}")
             if not isinstance(answer, dict):
                 raise ValueError("the answer is not a JSON object")
@@ -78,7 +80,7 @@ class HttpCodeBrain:
     def impact(self, project: str, feature: FeatureRef | None = None, files: list[FileRef] | None = None,
                sha: str | None = None) -> ImpactResult:
         body = {"project": project, "feature": feature.model_dump() if feature else None,
-                "files": [f.model_dump() for f in files or []], "sha": sha}
+                "files": [f.model_dump(include={"repo", "path", "reason"}) for f in files or []], "sha": sha}
         return self._call(ImpactResult, "POST", "/v1/impact", body=body, fallback={"files": list(files or [])})
 
     def reuse_check(self, project: str, capability: str, domain: str | None = None) -> ReuseResult:
@@ -101,6 +103,60 @@ class HttpCodeBrain:
     def register_repos(self, project, repos) -> RepoReport:
         return self._call(RepoReport, "PUT", "/v1/repos",
                           body={"project": project, "repos": [r.model_dump() for r in repos]})
+
+    def code_map(self, project: str, sha: str | None = None) -> CodeMap:
+        return self._call(CodeMap, "GET", "/v1/discovery/code-map", {"project": project, "sha": sha},
+                          timeout=COVERAGE_TIMEOUT_SECONDS)
+
+    def entry_points(self, project, packages=None, files=None, sha=None, clusters=None) -> EntryPoints:
+        body = {"project": project, "packages": list(packages or []), "files": list(files or []), "sha": sha}
+        if clusters:
+            body["clusters"] = list(clusters)
+        return self._call(EntryPoints, "POST", "/v1/discovery/entry-points", body=body,
+                          timeout=COVERAGE_TIMEOUT_SECONDS)
+
+    def drift(self, project: str, sha: str | None = None) -> DriftResult:
+        answer = self._call(DriftResult, "GET", "/v1/discovery/drift", {"project": project, "sha": sha},
+                            timeout=COVERAGE_TIMEOUT_SECONDS)
+        if not answer.available and "HTTP 404" in answer.message:  # a provider without it (before v1.5)
+            answer.message = "This code graph doesn't report drift"
+        return answer
+
+    def coverage(self, project: str, repo_id: str) -> CoverageResult:
+        path = f"/v1/repos/{urllib.parse.quote(repo_id, safe='')}/coverage"
+        answer = self._call(CoverageResult, "GET", path, {"project": project}, fallback={"repo_id": repo_id},
+                            timeout=COVERAGE_TIMEOUT_SECONDS)
+        if not answer.available and "HTTP 404" in answer.message:  # a provider without the figures (before v1.3)
+            answer.message = "This code graph doesn't report coverage"
+        return answer
+
+    def check(self, project: str) -> dict:
+        """Test the connection: reachable, the token accepted, the contract version it answers, how long it took."""
+        import time
+
+        started = time.monotonic()
+        request = urllib.request.Request(f"{self.url}/v1/status?{urllib.parse.urlencode({'project': project})}",
+                                         headers={"Accept": "application/json",
+                                                  **({"Authorization": f"Bearer {self.token}"} if self.token else {})})
+        out = {"url": self.url, "reachable": False, "token_accepted": None, "contract_version": None,
+               "milliseconds": None, "message": ""}
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout) as response:  # noqa: S310 - configured URL
+                answer = json.loads(response.read() or b"{}")
+            out.update(reachable=True, token_accepted=True,
+                       contract_version=answer.get("contract_version") if isinstance(answer, dict) else None)
+            if not isinstance(answer, dict) or "available" not in answer:
+                out["message"] = "It answered, but not as the code graph contract does: check the URL"
+        except urllib.error.HTTPError as e:
+            out["reachable"] = True
+            if e.code in (401, 403):
+                out.update(token_accepted=False, message=f"The token wasn't accepted (HTTP {e.code})")
+            else:
+                out["message"] = f"It answered HTTP {e.code}: check the URL"
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as e:
+            out["message"] = f"Couldn't reach it: {getattr(e, 'reason', e)}"
+        out["milliseconds"] = round((time.monotonic() - started) * 1000)
+        return out
 
     def parity(self, project: str, domain: str) -> ParityResult:
         path = f"/v1/domains/{urllib.parse.quote(domain, safe='')}/parity"

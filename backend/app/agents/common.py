@@ -533,6 +533,9 @@ def verify(ctx: AgentContext, written: set[str] | None = None) -> list[str]:
     if contracts_store.LINKED_CONTRACTS_FILE in outputs:  # every workflow: a domain not migrated yet is reached
         problems += contracts_store.entry_point_problems(ctx.output_dir)  # through its entry point (legacy_modules)
     problems += discovery_store.validate_outputs(ctx.output_dir)
+    if ctx.domain == discovery_store.MONOLITH and discovery_store.CONTEXTS_FILE in (ctx.config.get("outputs") or []):
+        from app.agents import discovery_facts  # every table the code writes and every package owned, or named
+        problems += discovery_facts.coverage_problems(ctx, ctx.output_dir)
     problems += _functional_spec_problems(ctx)
     problems += guardrail_problems(ctx, checks)
     return problems

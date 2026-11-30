@@ -85,13 +85,20 @@ def _wanted(run: Run, monolith: str) -> dict[str, str]:
     if not impact.available:
         emit(run.id, "log", f"Reserving files without the code graph ({impact.message}): only the run's own paths")
         return wanted
+    # A deprecated module's code (all traffic on its service) is to delete, not to change: no run holds it
+    dead = {f.path for f in impact.files if f.lifecycle == "deprecated"}
     for f in impact.files:
-        if not ours or not f.repo or f.repo in ours:
+        if f.path not in dead and (not ours or not f.repo or f.repo in ours):
             wanted.setdefault(f.path, f.reason or "the feature's code")
     for caller in impact.callers:
+        if caller.lifecycle == "deprecated":
+            dead.update(c.path for c in caller.citations)
+            continue
         for c in caller.citations:
-            if not ours or not c.repo or c.repo in ours:
+            if c.path not in dead and (not ours or not c.repo or c.repo in ours):
                 wanted.setdefault(c.path, f"calls the feature's code ({caller.name})")
+    if dead:
+        emit(run.id, "log", f"Not reserving {len(dead)} file(s) of deprecated modules: code to delete, not to change")
     return wanted
 
 

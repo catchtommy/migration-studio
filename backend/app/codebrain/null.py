@@ -2,7 +2,7 @@
 agents searching the code with their own tools. Also what the Studio falls back to when a connected Code Brain
 can't answer."""
 
-from app.codebrain.models import (AnchorReport, BrainStatus, DomainAnchor, DomainMapResult, GraphDiff, GraphView,
+from app.codebrain.models import (AnchorReport, BrainStatus, CodeMap, CoverageResult, DriftResult, EntryPoints, DomainAnchor, DomainMapResult, GraphDiff, GraphView,
                                   RepoReport, ResolveResult, SourceResult, FeatureAnchor, FeaturePack, FeatureRef,
                                   FileRef, ImpactResult, ModuleStateResult, ParityResult, ReuseResult, SyncTicket,
                                   TaskPack)
@@ -47,6 +47,18 @@ class NullCodeBrain:
 
     def register_repos(self, project, repos) -> RepoReport:
         return RepoReport(**self._base())
+
+    def code_map(self, project: str, sha: str | None = None) -> CodeMap:
+        return CodeMap(**self._base())
+
+    def entry_points(self, project, packages=None, files=None, sha=None, clusters=None) -> EntryPoints:
+        return EntryPoints(**self._base())
+
+    def drift(self, project: str, sha: str | None = None) -> DriftResult:
+        return DriftResult(**self._base())
+
+    def coverage(self, project: str, repo_id: str) -> CoverageResult:
+        return CoverageResult(**self._base(), repo_id=repo_id)
 
     def parity(self, project: str, domain: str) -> ParityResult:
         return ParityResult(**self._base(), domain=domain)

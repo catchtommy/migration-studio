@@ -347,7 +347,7 @@ class Toolbox:
         from app.agents.code_facts import render
         if not result.available:
             return f"The code graph has no answer: {result.message or 'nothing found'}. Search the code instead."
-        text = render(result)
+        text = render(result, getattr(self.ctx, "domain", None))
         return text or "The code graph found nothing for this."
 
     def code_callers(self, path: str) -> str:

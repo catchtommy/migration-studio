@@ -24,7 +24,8 @@ log = logging.getLogger(__name__)
 # The project settings the domains' anchors are worked out from: a change registers them again (a new graph, the
 # modules' folders or packages renamed)
 ANCHOR_SETTINGS = ("codebrain_provider", "codebrain_url", "base_package_prefix", "domain_module_dir_pattern",
-                   "orchestrator_module_dir_pattern")
+                   "orchestrator_module_dir_pattern", "monolith_repo")
+MONOLITH_ID = "monolith"  # the monolith's id in the graph unless it was registered by hand under another (CI uses it)
 DELAY_SECONDS = 2.0  # changes made together (a feature list approved, several edits) are registered once
 RESERVED = {"_monolith"}  # discovery's own domain, not a business domain
 
@@ -60,11 +61,58 @@ def _module_packages(project: str, domain: str) -> list[str]:
             if p]
 
 
+def in_deprecated_modules(project: str, files: list[str]) -> dict[str, str]:
+    """path -> domain, for the files among `files` (monolith paths) that are in a deprecated domain module (all its
+    traffic on its service: code to delete). Empty without a graph, or when the graph doesn't say which are."""
+    if not enabled(project) or not files:
+        return {}
+    try:
+        status = get_codebrain(project).status(project)
+    except Exception:  # noqa: BLE001 - nothing to warn about then
+        log.exception("Asking the code graph which modules are deprecated failed")
+        return {}
+    found: dict[str, str] = {}
+    for domain in status.deprecated_modules if status.available else []:
+        # The graph tells a module by its folders, else by its packages: the same here
+        folders = [p.strip("/") + "/" for p in _module_paths(project, domain) if p.strip("/")]
+        packages = ["/" + p.replace(".", "/") + "/" for p in _module_packages(project, domain)]
+        for f in files:
+            if f in found:
+                continue
+            if any(f.startswith(d) for d in folders) if folders else any(p in "/" + f for p in packages):
+                found[f] = domain
+    return found
+
+
 def _module_paths(project: str, domain: str) -> list[str]:
     """The folders of the domain's two modules in the monolith: what tells module code from legacy code."""
     from app import domain_modules
 
     return [domain_modules.pattern_path(project, kind, domain) for kind in ("domain", "orchestrator")]
+
+
+def monolith_repo(project: str, status: BrainStatus | None = None) -> RepoRegistration | None:
+    """The project's monolith as the graph is told it: the id it already has there (one registered by hand keeps its
+    own), its URL, and the Studio's mirror as the copy to clone from on a shared disk (no credentials needed). None
+    when the project has no monolith repository, or the graph doesn't have it yet and the Studio's clone isn't ready
+    (registered when it is)."""
+    from app import repos
+
+    url = settings_store.get_project(project).get("monolith_repo") or ""
+    if not url:
+        return None
+    from app.tools import git_ops
+
+    status = status or get_codebrain(project).status(project)  # unreachable: so is the registration after it
+    known = next((r.repo_id for r in status.repos if r.role == "monolith"), None)
+    mirror = repos.mirror_dir(project)
+    ready = mirror.exists() and not repos.busy(project) and git_ops.is_mirror(mirror)
+    if known is None and not ready:
+        # The Studio's own clone isn't there yet (a large monolith takes minutes): registering now would have the
+        # graph clone from the URL, which needs git access of its own. The clone, once done, registers it.
+        return None
+    return RepoRegistration(repo_id=known or MONOLITH_ID, role="monolith", url=url,
+                            path=str(mirror) if ready else None)
 
 
 def service_repos(project: str) -> list[RepoRegistration]:
@@ -115,8 +163,9 @@ def register(project: str) -> AnchorReport | None:
     if report is not None and not report.available:
         error = report.message
     registered = None
-    try:  # each domain's services: indexed and followed by the graph without registering them by hand
-        wanted = service_repos(project)
+    try:  # the monolith and each domain's services: indexed and followed without registering them by hand
+        monolith = monolith_repo(project)
+        wanted = ([monolith] if monolith else []) + service_repos(project)
         if wanted:
             registered = brain.register_repos(project, wanted)
             failed = [r for r in registered.repos if r.get("status") == "failed"]
@@ -135,6 +184,89 @@ def register(project: str) -> AnchorReport | None:
         state.error = error
         s.add(state)
     return report
+
+
+def sync_now(project: str, repo_id: str, user_id: int | None = None) -> None:
+    """Bring a repository's graph up to its default branch now, in the background: the Studio's own mirror of it is
+    fetched first (with the user's git access), so the graph finds the latest merges in the copy it reads."""
+    from app import repos
+
+    def run():
+        try:
+            with projects.use(project):
+                status = get_codebrain(project).status(project)
+                known = {r.repo_id: r for r in [*filter(None, [monolith_repo(project, status)]),
+                                                *service_repos(project)]}
+                wanted = known.get(repo_id)
+                if wanted is not None and wanted.url and repos.mirror_dir(
+                        project, None if wanted.role == "monolith" else wanted.url).exists():
+                    try:
+                        repos.fetch(project, None if wanted.role == "monolith" else wanted.url, user_id)
+                    except Exception:  # noqa: BLE001 - the graph still fetches what it can itself
+                        log.exception("Fetching %s before syncing the code graph failed", repo_id)
+                get_codebrain(project).sync(project, repo_id, "HEAD")
+        except Exception:  # noqa: BLE001 - the repository's status in the graph says how it went
+            log.exception("Syncing %s in project %s's code graph failed", repo_id, project)
+
+    threading.Thread(target=run, name=f"sync-{repo_id}", daemon=True).start()
+
+
+KNOWN_SETTING = "code_graph_known"  # the drift items people reviewed (shared code, out of scope, accepted)
+DRIFT_GROUPS = ("unowned_packages", "unowned_tables", "broken_entry_points", "uncovered_entry_points",
+                "foreign_writes")
+
+
+def known(project: str) -> dict[str, dict]:
+    """The drift items marked as reviewed: key -> who marked it, when."""
+    from app.db.models import Setting
+
+    with session_scope() as s:
+        row = s.get(Setting, (project, KNOWN_SETTING))
+        return dict(row.value or {}) if row is not None else {}
+
+
+def mark_known(project: str, keys: list[str], on: bool, by: str) -> dict[str, dict]:
+    from datetime import UTC, datetime
+
+    from app.db.models import Setting
+
+    with session_scope() as s:
+        row = s.get(Setting, (project, KNOWN_SETTING), with_for_update=True) or Setting(project=project,
+                                                                                         key=KNOWN_SETTING, value={})
+        value = {} if not on and "*" in keys else dict(row.value or {})  # "*": show every reviewed item again
+        for key in keys:
+            if on:
+                value[key] = {"by": by, "at": datetime.now(UTC).isoformat(timespec="seconds")}
+            else:
+                value.pop(key, None)
+        row.value = value
+        s.merge(row)
+    return value
+
+
+def drift(project: str) -> dict:
+    """Where the monolith's latest synced code no longer fits the approved domains and features, without the items
+    people have reviewed: what a sync brought that nobody has looked at yet."""
+    result = get_codebrain(project).drift(project).model_dump(mode="json")
+    reviewed = known(project)
+    hidden = 0
+    for group in DRIFT_GROUPS:
+        items = result.get(group) or []
+        result[group] = [i for i in items if i.get("key") not in reviewed]
+        hidden += len(items) - len(result[group])
+    result["known"] = hidden
+    result["open"] = sum(len(result[g]) for g in DRIFT_GROUPS)
+    return result
+
+
+def check(project: str) -> dict:
+    """Test the connection to the project's graph: reachable, token accepted, the contract version it answers."""
+    brain = get_codebrain(project)
+    if hasattr(brain, "check"):
+        return brain.check(project)
+    status = brain.status(project)  # a provider without a check of its own: its status says enough
+    return {"url": "", "reachable": status.available, "token_accepted": None,
+            "contract_version": status.contract_version, "milliseconds": None, "message": status.message}
 
 
 def schedule(project: str | None = None) -> None:

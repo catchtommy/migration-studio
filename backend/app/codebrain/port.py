@@ -5,7 +5,7 @@ the workflow (contracts/codebrain/v1/openapi.yaml is the same contract over HTTP
 
 from typing import Protocol, runtime_checkable
 
-from app.codebrain.models import (AnchorReport, BrainStatus, DomainAnchor, DomainMapResult, GraphDiff, GraphView,
+from app.codebrain.models import (AnchorReport, BrainStatus, CodeMap, CoverageResult, DriftResult, EntryPoints, DomainAnchor, DomainMapResult, GraphDiff, GraphView,
                                   RepoRegistration, RepoReport, ResolveResult, SourceResult, FeatureAnchor, FeaturePack, FeatureRef,
                                   FileRef, ImpactResult, ModuleState, ModuleStateResult, ParityResult, ReuseResult,
                                   SyncTicket, TaskPack)
@@ -50,6 +50,24 @@ class CodeBrain(Protocol):
 
     def register_repos(self, project: str, repos: list[RepoRegistration]) -> RepoReport:
         """Tell the graph the repositories the Studio knows (each domain's services), so it indexes and follows them."""
+        ...
+
+    def code_map(self, project: str, sha: str | None = None) -> CodeMap:
+        """The monolith's code as candidate bounded contexts, for discovery (contract v1.4; optional)."""
+        ...
+
+    def entry_points(self, project: str, packages: list[str] | None = None, files: list[str] | None = None,
+                     sha: str | None = None, clusters: list[str] | None = None) -> EntryPoints:
+        """A domain's entry points with what each reaches (v1.4; optional): those of the code map's `clusters` at
+        `sha` (v1.6), and those whose handlers are in `packages` or `files`."""
+        ...
+
+    def drift(self, project: str, sha: str | None = None) -> DriftResult:
+        """Where the monolith's code no longer fits the registered domains and features (contract v1.5; optional)."""
+        ...
+
+    def coverage(self, project: str, repo_id: str) -> CoverageResult:
+        """How well the graph covers a repository at its synced commit (contract v1.3; optional for a provider)."""
         ...
 
     def parity(self, project: str, domain: str) -> ParityResult:

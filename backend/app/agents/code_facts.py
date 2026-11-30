@@ -67,7 +67,64 @@ def _fact(f: CodeFact) -> str:
     return line + (f" [{where}]" if where else "")
 
 
-def _render(result: BrainResult) -> list[str]:
+MAX_DEPRECATED = 3  # deprecated modules a brief names the replacing service's endpoints of
+MAX_ENDPOINTS = 20
+
+
+def _deprecated(result: BrainResult, own: str | None) -> dict[str, list[str]]:
+    """Code in the answer that is in another domain's deprecated module: domain -> its names ("" when the graph
+    doesn't say whose)."""
+    found: dict[str, list[str]] = {}
+    facts = [*getattr(result, "facts", []), *getattr(result, "callers", [])]
+    for f in facts:
+        if f.lifecycle == "deprecated" and (f.domain is None or f.domain != own):
+            found.setdefault(f.domain or "", [])
+            if f.name not in found[f.domain or ""]:
+                found[f.domain or ""].append(f.name)
+    for r in getattr(result, "files", []):
+        if r.lifecycle == "deprecated" and (r.domain is None or r.domain != own):
+            found.setdefault(r.domain or "", [])
+            if r.path not in found[r.domain or ""]:
+                found[r.domain or ""].append(r.path)
+    return found
+
+
+def _deprecated_lines(found: dict[str, list[str]]) -> list[str]:
+    if not found:
+        return []
+    lines = ["### Code in deprecated modules (don't call or change it in new code)"]
+    for domain, names in found.items():
+        shown = ", ".join(f"`{n}`" for n in names[:8]) + (f" and {len(names) - 8} more" if len(names) > 8 else "")
+        whose = f"The {domain} domain's module" if domain else "A domain module"
+        service = f"the {domain} service's API" if domain else "the API of the service that replaced it"
+        lines.append(f"- {whose} in the monolith is deprecated: all its traffic is on its service, and its code is "
+                     f"to delete. {shown} {'is' if len(names) == 1 else 'are'} in it: new code calls {service} "
+                     "instead, and nothing in the module is changed.")
+    return lines
+
+
+def _service_lines(project: str, domains: list[str]) -> list[str]:
+    """The endpoints of the services that replaced deprecated modules: what to call instead."""
+    lines: list[str] = []
+    brain = get_codebrain(project)
+    for domain in domains[:MAX_DEPRECATED]:
+        try:
+            pairs = brain.parity(project, domain)
+        except Exception:  # noqa: BLE001 - the note stands without them
+            log.exception("Asking the code graph for %s's service endpoints failed", domain)
+            continue
+        if not pairs.available:
+            continue
+        endpoints = [(p.route, p.service) for p in pairs.pairs] + [(f.name, f) for f in pairs.service_only]
+        if endpoints:
+            lines.append(f"#### The {domain} service's API (to call instead of its deprecated module)")
+            for route, fact in endpoints[:MAX_ENDPOINTS]:
+                cites = ", ".join(c.label() for c in fact.citations)
+                lines.append(f"- `{route}`: `{fact.name}`{f' [{cites}]' if cites else ''}")
+    return lines
+
+
+def _render(result: BrainResult, own: str | None = None) -> list[str]:
     lines: list[str] = []
     facts: list[CodeFact] = []
     if isinstance(result, (FeaturePack, TaskPack)):
@@ -107,19 +164,21 @@ def _render(result: BrainResult) -> list[str]:
             where = ", ".join(c.label() for c in a.citations)
             lines.append(f"- `{a.name}` ({a.kind}{', ' + a.domain if a.domain else ''}"
                          f"{', ' + a.lifecycle if a.lifecycle else ''}){f' [{where}]' if where else ''}")
-    return lines
+    return lines + _deprecated_lines(_deprecated(result, own))
 
 
-def render(result: BrainResult) -> str:
-    """An answer of the graph as text (an agent tool's result), cut to the limit."""
+def render(result: BrainResult, own: str | None = None) -> str:
+    """An answer of the graph as text (an agent tool's result for the run's domain `own`), cut to the limit."""
     at = f"Code graph (commit {result.graph_sha[:10]})" if result.graph_sha else "Code graph"
-    text = "\n".join([at + (f": {result.message}" if result.message else ""), *_render(result)])
+    text = "\n".join([at + (f": {result.message}" if result.message else ""), *_render(result, own)])
     return text if len(text) <= LIMIT else text[:text.rfind("\n", 0, LIMIT)] + "\n(cut for length)"
 
 
 def code_facts_brief(ctx: AgentContext) -> str:
     if ctx.domain == discovery_store.MONOLITH or ctx.operation == discovery_store.FEATURES_OP:
-        return ""  # discovery lists the domains and features the graph is anchored on
+        # discovery finds the domains and features the graph is later anchored on: what the code says, clustered
+        from app.agents import discovery_facts
+        return discovery_facts.brief(ctx)
     if (ctx.settings.get("codebrain_provider") or "none") == "none":
         return ""
     try:
@@ -133,12 +192,16 @@ def code_facts_brief(ctx: AgentContext) -> str:
     if result is not None and not result.available:
         ctx.log(f"Code graph: {result.message}")
         return f"## Code facts\n{result.message}."
-    body = _render(result) if result is not None else []
+    body = _render(result, ctx.domain) if result is not None else []
+    if result is not None:
+        others = [d for d in _deprecated(result, ctx.domain) if d]
+        if others:
+            body += _service_lines(projects.current(), others)
     if ctx.stage in PARITY:
         try:
             pairs = get_codebrain(projects.current()).parity(projects.current(), ctx.domain)
             if pairs.available:
-                body += _render(pairs)
+                body += _render(pairs, ctx.domain)
         except Exception:  # noqa: BLE001 - the step goes on with the rest
             log.exception("Asking the code graph for %s's parity failed", ctx.domain)
     if not body:

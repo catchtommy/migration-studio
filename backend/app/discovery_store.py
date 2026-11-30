@@ -31,6 +31,9 @@ FEATURES_FILE = "features.yaml"
 # {"run_id", "keys", "recorded": {key: {description, tables, packages, entry_points}}} of the latest approved bounded
 # contexts: what they recorded, to tell it from what people changed by hand when the next ones are approved
 CONTEXTS_SETTING = "discovery_contexts"
+# {run_id: commit} of the code map a bounded contexts run was given: its cluster ids are that commit's
+CODE_MAP_SETTING = "discovery_code_map"
+CLUSTER_ID = re.compile(r"^c\d+$")
 FEATURES_AGENT = "domain_features"  # a new context's entry points become this agent's inputs on the domain
 DOMAIN_KEY = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
 FEATURE_KEY = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,127}$")
@@ -85,9 +88,14 @@ def parse_bounded_contexts(text: str) -> list[dict]:
                                   "letter")
         if any(c["key"] == key for c in out):
             raise InvalidDocument(f"{where}: duplicate key {key}")
-        out.append({"key": key, "name": str(item["name"]).strip(),
-                    "description": str(item.get("description") or "").strip(),
-                    **{f: _strings(item, f, where) for f in ("packages", "tables", "entry_points", "depends_on")}})
+        context = {"key": key, "name": str(item["name"]).strip(),
+                   "description": str(item.get("description") or "").strip(),
+                   **{f: _strings(item, f, where) for f in ("packages", "tables", "entry_points", "depends_on")},
+                   "clusters": _strings(item, "clusters", where) if item.get("clusters") is not None else []}
+        wrong = [c for c in context["clusters"] if not CLUSTER_ID.match(c)]
+        if wrong:
+            raise InvalidDocument(f"{where}: clusters {', '.join(wrong)} are not cluster ids of the code map (c1, c2, ...)")
+        out.append(context)
     known = {c["key"] for c in out} | _known_domains()
     owners: dict[str, str] = {}
     for c in out:
@@ -297,10 +305,38 @@ def _record_contexts(run_id: str, contexts: list[dict], replace: bool = False) -
 
 def _save_recorded(s, project: str, run_id: str, contexts: list[dict]) -> None:
     setting = s.get(Setting, (project, CONTEXTS_SETTING)) or Setting(project=project, key=CONTEXTS_SETTING)
+    maps = s.get(Setting, (project, CODE_MAP_SETTING))
     setting.value = {"run_id": run_id, "keys": [c["key"] for c in contexts],
                      "recorded": {c["key"]: {"description": c["description"], **{f: c[f] for f in _CONTEXT_FIELDS}}
-                                  for c in contexts}}
+                                  for c in contexts},
+                     # the code map's clusters each context is made of, and the commit those ids are of: a domain's
+                     # features are then listed from its clusters, however the code is packaged
+                     "clusters": {c["key"]: c.get("clusters") or [] for c in contexts},
+                     "code_map_sha": ((maps.value or {}).get(run_id) if maps is not None else None)}
     s.merge(setting)
+
+
+def remember_code_map(project: str, run_id: str, sha: str | None) -> None:
+    """The commit of the code map a bounded contexts run was given (its cluster ids are that commit's)."""
+    if not sha:
+        return
+    with session_scope() as s:
+        row = s.get(Setting, (project, CODE_MAP_SETTING), with_for_update=True) or Setting(
+            project=project, key=CODE_MAP_SETTING, value={})
+        value = dict(row.value or {})
+        value[run_id] = sha
+        row.value = dict(list(value.items())[-20:])  # the latest runs are enough
+        s.merge(row)
+
+
+def domain_clusters(project: str, domain: str) -> tuple[list[str], str | None]:
+    """The code map's clusters the latest approved bounded contexts made `domain` of, and their commit."""
+    with session_scope() as s:
+        row = s.get(Setting, (project, CONTEXTS_SETTING))
+        value = row.value if row is not None else None
+    if not value:
+        return [], None
+    return list((value.get("clusters") or {}).get(domain) or []), value.get("code_map_sha")
 
 
 def _replace_contexts(run_id: str, contexts: list[dict]) -> str:

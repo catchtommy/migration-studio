@@ -44,6 +44,8 @@ class CodeFact(BaseModel):
     summary: str = ""
     confidence: Literal["high", "low"] = "high"  # low: resolved by heuristics (reflection, XML wiring, string SQL)
     lifecycle: Lifecycle | None = None
+    # The domain migrated code belongs to (a module's, a service's); None for legacy code or when the graph can't say
+    domain: str | None = None
     citations: list[Citation] = Field(default_factory=list)
 
 
@@ -78,6 +80,8 @@ class FileRef(BaseModel):
     repo: str
     path: str
     reason: str = ""  # e.g. "carved out", "hotspot: 41 callers", "calls the module"
+    lifecycle: Lifecycle | None = None  # deprecated: a module's code to delete, not reserved by runs
+    domain: str | None = None
 
 
 class ImpactResult(BrainResult):
@@ -114,12 +118,16 @@ class RepoSyncState(BaseModel):
     role: RepoRole
     domain: str | None = None  # the domain a service repository serves
     synced_sha: str | None = None
-    status: str = "unknown"  # synced | syncing | failed | unknown
+    status: str = "unknown"  # synced | syncing | cloning | failed | unknown
+    message: str = ""  # why the last sync failed
 
 
 class BrainStatus(BrainResult):
     repos: list[RepoSyncState] = Field(default_factory=list)
     ui_url: str | None = None  # the provider's own UI, when it has one
+    # The domains whose module in the monolith is deprecated (all traffic on the service): code to delete
+    deprecated_modules: list[str] = Field(default_factory=list)
+    contract_version: str | None = None  # the version of contracts/codebrain/v1 it answers, when it says
 
 
 class DomainAnchor(BaseModel):
@@ -234,6 +242,57 @@ class SourceResult(BrainResult):
 
 class ResolveResult(BrainResult):
     found: dict[str, list[GraphNode]] = Field(default_factory=dict)
+
+
+class CoverageMetric(BaseModel):
+    key: str
+    label: str
+    value: str  # as shown, e.g. "93.4% of 51234"
+
+
+class CoverageResult(BrainResult):
+    """How well the graph covers a repository at its synced commit (numbers only): whether it can be relied on."""
+
+    repo_id: str = ""
+    sha: str | None = None
+    metrics: list[CoverageMetric] = Field(default_factory=list)
+    not_read_yet: list[dict] = Field(default_factory=list)  # {"what", "files"}: code present it doesn't read yet
+
+
+class CodeMap(BrainResult):
+    """The monolith's code as candidate bounded contexts, for discovery: clusters of classes that call one another and
+    write the same tables, with the evidence for each; the code shared by all; tables written by several clusters."""
+
+    repo_id: str = ""
+    classes: int = 0
+    clusters: list[dict] = Field(default_factory=list)  # id, hint, classes, central, packages, entry_points, ...
+    shared: list[dict] = Field(default_factory=list)  # {name, fqn, used_by}
+    shared_total: int = 0
+    leftovers: int = 0
+    hubs: list[dict] = Field(default_factory=list)  # {name, fqn, uses}: code that calls a large share of the code
+    god_classes: list[dict] = Field(default_factory=list)  # {name, fqn, methods, clusters}: methods across clusters
+    core_tables: list[str] = Field(default_factory=list)  # read all over (a weak sign of belonging)
+    stats: dict = Field(default_factory=dict)  # numbers only: largest_share, modularity, ...
+    contested_tables: list[dict] = Field(default_factory=list)  # {table, clusters}
+    packages: list[dict] = Field(default_factory=list)  # every Java package: {package, classes}
+    tables: list[dict] = Field(default_factory=list)  # every table the SQL uses: {table, written, writers}
+
+
+class EntryPoints(BrainResult):
+    """A domain's entry points (URLs, scheduled jobs, message listeners) with what each reaches: candidate features."""
+
+    entries: list[dict] = Field(default_factory=list)  # kind, name, handler, writes, reads, sql, outside, citations
+    total: int = 0
+
+
+class DriftResult(BrainResult):
+    """Where the code no longer fits the registered domains and features (each item has a stable `key`)."""
+
+    unowned_packages: list[dict] = Field(default_factory=list)  # {key, package, classes}
+    unowned_tables: list[dict] = Field(default_factory=list)  # {key, table, written_by}: written, no domain owns it
+    broken_entry_points: list[dict] = Field(default_factory=list)  # {key, domain, feature, value}: matches no code
+    uncovered_entry_points: list[dict] = Field(default_factory=list)  # {key, domain, name, handler, citations}
+    foreign_writes: list[dict] = Field(default_factory=list)  # {key, table, owner, written_by}
 
 
 class RepoRegistration(BaseModel):

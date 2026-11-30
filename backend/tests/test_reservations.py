@@ -230,3 +230,63 @@ def test_a_graph_whose_sync_failed_or_that_stays_behind_doesnt_hold_the_run_fore
     assert second["status"] == "awaiting_commit"
     assert _events_of(second["id"], "Going on after waiting 0 minutes for the code graph")
     settings_store.update_project(key, {"codebrain_provider": "none"})
+
+
+def test_a_deprecated_modules_files_arent_reserved(client, stub, monkeypatch):  # noqa: F811
+    """Code all traffic has left (its service took over) is to delete, not to change: no run holds it, so its deletion
+    or another domain's run never waits for it."""
+    from types import SimpleNamespace
+    settings_store.update_project(projects.DEFAULT, {"codebrain_provider": "http", "codebrain_url": stub})
+    Stub.answers[("GET", "/v1/status")] = (200, {**OK, "repos": [{"repo_id": "monolith", "role": "monolith",
+                                                                  "synced_sha": "a", "status": "synced"}]})
+    Stub.answers[("POST", "/v1/impact")] = (200, {**OK, "files": [
+        {"repo": "monolith", "path": "src/Customer.java", "reason": "in the feature's code", "lifecycle": "legacy"},
+        {"repo": "monolith", "path": "loan-domain/LoanModuleService.java", "lifecycle": "deprecated",
+         "domain": "loan", "reason": "in a deprecated module: to delete, not to change"}],
+        "callers": [{"kind": "caller", "name": "LoanApi.close", "lifecycle": "deprecated", "domain": "loan",
+                     "citations": [{"repo": "monolith", "sha": "a", "path": "loan-domain/LoanApi.java",
+                                    "start_line": 1, "end_line": 2}]},
+                    {"kind": "caller", "name": "Batch.run", "citations": [
+                        {"repo": "monolith", "sha": "a", "path": "src/Batch.java", "start_line": 1, "end_line": 2}]}]})
+    logs = []
+    monkeypatch.setattr(reservations, "emit", lambda run_id, kind, text: logs.append(text))
+    run = SimpleNamespace(id="r", project=projects.DEFAULT, domain="customer", operation="close", inputs={},
+                          legacy=None, base_sha="a")
+    try:
+        assert sorted(reservations._wanted(run, "url")) == ["src/Batch.java", "src/Customer.java"]
+        assert logs == ["Not reserving 2 file(s) of deprecated modules: code to delete, not to change"]
+    finally:
+        settings_store.update_project(projects.DEFAULT, {"codebrain_provider": "none", "codebrain_url": ""})
+
+
+def test_the_commit_review_points_out_changes_to_a_deprecated_module(client, tmp_path, stub):  # noqa: F811
+    from types import SimpleNamespace
+
+    from app import delivery
+    repo = tmp_path / "ws"
+    repo.mkdir()
+    _git(repo, "init", "-q")
+    (repo / "src").mkdir()
+    (repo / "src" / "Customer.java").write_text("class Customer {}\n")
+    (repo / "loan-domain").mkdir()
+    (repo / "loan-domain" / "LoanApi.java").write_text("class LoanApi {}\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "base")
+    base = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    (repo / "src" / "Customer.java").write_text("class Customer { int x; }\n")
+    (repo / "loan-domain" / "LoanApi.java").write_text("class LoanApi { int x; }\n")
+    _git(repo, "commit", "-qam", "the step's change")
+
+    run = SimpleNamespace(id="r", project=projects.DEFAULT, workspace=str(repo))
+    root = {"key": "monolith", "root": True, "path": ".", "base_sha": base}
+    settings_store.update_project(projects.DEFAULT, {"codebrain_provider": "http", "codebrain_url": stub})
+    try:
+        Stub.answers[("GET", "/v1/status")] = (200, {**OK, "repos": [], "deprecated_modules": ["loan"]})
+        warnings = delivery._deprecated_changes(run, root)
+        assert len(warnings) == 1 and warnings[0].startswith("1 file(s) changed in the loan domain's deprecated module")
+        assert "loan-domain/LoanApi.java" in warnings[0] and "Customer" not in warnings[0]
+        assert delivery._deprecated_changes(run, {**root, "root": False}) == []  # a service repository: not checked
+        Stub.answers[("GET", "/v1/status")] = (200, {**OK, "repos": []})
+        assert delivery._deprecated_changes(run, root) == []
+    finally:
+        settings_store.update_project(projects.DEFAULT, {"codebrain_provider": "none", "codebrain_url": ""})

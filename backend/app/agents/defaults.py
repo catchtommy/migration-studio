@@ -117,6 +117,7 @@ contexts:
     tables: [LOAN, LOAN_SCHEDULE]   # tables it owns (one owner per table)
     entry_points: [src/main/java/com/acme/web/LoanController.java]   # where its code starts
     depends_on: [customer]          # other contexts it calls or reads from
+    clusters: [c1, c4]              # with a code graph: the code map's clusters it is made of
 ```"""
 
 FEATURES_SCHEMA = """```yaml

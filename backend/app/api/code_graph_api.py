@@ -48,6 +48,33 @@ def sync(body: SyncIn) -> dict:
     return get_codebrain(project).sync(project, body.repo_id, body.sha).model_dump(mode="json")
 
 
+@router.get("/check", dependencies=[Depends(require("domains.manage"))])
+def check() -> dict:
+    """Test the connection: reachable, the token accepted, the contract version it answers."""
+    project = projects.current()
+    if not code_graph.enabled(project):
+        raise HTTPException(409, "No code graph is set for this project")
+    return code_graph.check(project)
+
+
+@router.post("/repos/{repo_id}/sync", status_code=202)
+def sync_now(repo_id: str, user=Depends(require("domains.manage"))) -> dict:
+    """Bring a repository's graph up to its default branch now (the Studio's mirror is fetched first); the
+    repository's status shows how it goes."""
+    project = projects.current()
+    if not code_graph.enabled(project):
+        raise HTTPException(409, "No code graph is set for this project")
+    code_graph.sync_now(project, repo_id, user.id)
+    return {"accepted": True, "repo_id": repo_id}
+
+
+@router.get("/repos/{repo_id}/coverage", dependencies=[Depends(require("domains.manage"))])
+def coverage(repo_id: str) -> dict:
+    """How well the graph covers the repository at its synced commit (numbers only)."""
+    project = projects.current()
+    return _graph(project).coverage(project, repo_id).model_dump(mode="json")
+
+
 def _graph(project: str):
     if not code_graph.enabled(project):
         raise HTTPException(409, "No code graph is set for this project")
@@ -113,6 +140,62 @@ def view_diff(repo: str, sha_a: str, sha_b: str) -> dict:
 def view_domain_map() -> dict:
     project = projects.current()
     return _graph(project).domain_map(project).model_dump(mode="json")
+
+
+class KnownIn(BaseModel):
+    keys: list[str]
+    known: bool = True
+
+
+@router.get("/drift")
+def drift() -> dict:
+    """Where the latest synced code no longer fits the approved domains and features, reviewed items aside."""
+    project = projects.current()
+    _graph(project)
+    return code_graph.drift(project)
+
+
+@router.post("/drift/known")
+def mark_known(body: KnownIn, user=Depends(require("domains.manage"))) -> dict:
+    """Mark drift items as reviewed (shared code, out of scope, accepted), or not any more."""
+    project = projects.current()
+    code_graph.mark_known(project, body.keys[:2000], body.known, user.username)
+    return code_graph.drift(project)
+
+
+@router.get("/view/code-map")
+def view_code_map(sha: str | None = None) -> dict:
+    """The monolith's code clustered into candidate bounded contexts: the evidence discovery starts from (at an
+    indexed commit `sha`: a domain's clusters are those of the code map its discovery was given)."""
+    project = projects.current()
+    return _graph(project).code_map(project, sha).model_dump(mode="json")
+
+
+@router.get("/domains/{domain}/clusters")
+def domain_clusters(domain: str) -> dict:
+    """The code map clusters the approved bounded contexts made the domain of, as they were at that code map's
+    commit, and whether the graph has moved on since (cluster ids are a commit's)."""
+    from app import discovery_store
+
+    project = projects.current()
+    ids, sha = discovery_store.domain_clusters(project, domain)
+    out = {"available": False, "domain": domain, "ids": ids, "sha": sha, "current_sha": None, "stale": False,
+           "clusters": [], "missing": [], "message": ""}
+    if not ids:
+        out["message"] = "No clusters: this domain wasn't found from the code map (made by hand, or discovered " \
+                         "without a code graph)"
+        return out
+    brain = _graph(project)
+    current = next((r.synced_sha for r in brain.status(project).repos if r.role == "monolith"), None)
+    m = brain.code_map(project, sha)
+    if not m.available or (sha and m.graph_sha != sha):  # that commit's index is gone: other ids, don't mislead
+        out["message"] = (f"The code map of {sha[:10] if sha else 'that commit'} isn't available any more"
+                          + (f" ({m.message})" if m.message and not m.available else ""))
+        return out
+    found = {c["id"]: c for c in m.clusters}
+    out.update(available=True, current_sha=current, stale=bool(current and sha and current != sha),
+               clusters=[found[i] for i in ids if i in found], missing=[i for i in ids if i not in found])
+    return out
 
 
 @router.get("/view/source")

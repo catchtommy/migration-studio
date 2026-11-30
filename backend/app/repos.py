@@ -107,6 +107,11 @@ def is_fetching() -> bool:
         return bool(_fetching)
 
 
+def busy(project: str, url: str | None = None) -> bool:
+    """Whether the project's mirror of a repository (its monolith when `url` is None) is being cloned or fetched."""
+    return str(mirror_dir(project, url)) in _fetching
+
+
 def fetch_in_background(project: str, user_id: int | None = None) -> bool:
     """Start a fetch of the project's monolith unless one is running; False when one already was."""
     url = project_repository(project)
@@ -124,8 +129,11 @@ def fetch_in_background(project: str, user_id: int | None = None) -> bool:
             legacy.refresh(project)  # new runs read the latest; copies no unfinished run reads are deleted
         except Exception as e:  # noqa: BLE001 - kept for the status
             _errors[path] = git_auth.scrub(str(e))
+            return
         finally:
             _fetching.discard(path)
+        from app import code_graph
+        code_graph.schedule(project)  # a code graph clones the monolith from this mirror: now it can
 
     threading.Thread(target=work, name=f"fetch-{project}", daemon=True).start()
     return True
