@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from codebrain import indexer
 from codebrain.db import Anchor, DomainState, Edge, Manifest, Node, Repo, Snapshot, session
 
-CONTRACT_VERSION = "1.6.0"  # contracts/codebrain/v1/openapi.yaml, as this Code Brain answers it
+CONTRACT_VERSION = "1.7.0"  # contracts/codebrain/v1/openapi.yaml, as this Code Brain answers it
 
 PROVIDER = "local"
 FORWARD = ("routes_to", "calls", "executes", "reads", "writes", "renders")
@@ -50,6 +50,8 @@ class _Graph:
         self._paths: dict[str, str] = {}
         self._packages: dict[str, str | None] = {}
         self._modules: list[tuple[str, str, str, bool]] | None = None  # (kind, package or folder, domain, deprecated)
+        self._owners: dict | None = None  # what each domain owns: packages, classes, methods, tables
+        self._classes: dict[str, str | None] = {}  # file -> the type it declares (first)
 
     # --- where code stands in the migration ----------------------------------------------------------------------
     def prefetch(self, nodes) -> None:
@@ -65,13 +67,16 @@ class _Graph:
         want_packages = [n.blob_sha for n in nodes if n.blob_sha and n.kind not in TYPES
                          and n.blob_sha not in self._packages]
         for chunk in _chunks(set(want_packages)):
-            rows = self.s.execute(select(Node.blob_sha, Node.attrs).where(Node.blob_sha.in_(chunk),
-                                                                          Node.kind.in_(TYPES))).all()
+            rows = self.s.execute(select(Node.blob_sha, Node.attrs, Node.fqn).where(
+                Node.blob_sha.in_(chunk), Node.kind.in_(TYPES))).all()
             for b in chunk:
                 self._packages.setdefault(b, None)
-            for b, attrs in rows:
+                self._classes.setdefault(b, None)
+            for b, attrs, fqn in rows:
                 if self._packages.get(b) is None:
                     self._packages[b] = (attrs or {}).get("package")
+                if self._classes.get(b) is None:
+                    self._classes[b] = fqn
 
     def package(self, node: Node) -> str | None:
         """The Java package of a node: its own (a type), or that of the type its file declares (a method, an
@@ -82,7 +87,28 @@ class _Graph:
             first = self.s.execute(select(Node).where(Node.blob_sha == node.blob_sha, Node.kind.in_(TYPES))
                                    .limit(1)).scalar()
             self._packages[node.blob_sha] = (first.attrs or {}).get("package") if first is not None else None
+            self._classes[node.blob_sha] = first.fqn if first is not None else None
         return self._packages[node.blob_sha]
+
+    def owners(self) -> dict:
+        """What each domain owns, as the Studio registered it: packages (longest first), classes, methods
+        ("Class#method", of a class split between domains) and tables."""
+        if self._owners is None:
+            rows = list(self.s.execute(select(Anchor).where(
+                Anchor.project == self.repo.project, Anchor.feature.is_(None),
+                Anchor.kind.in_(("package", "class", "method", "table")))).scalars())
+            self._owners = {
+                "packages": sorted(((a.value, a.domain) for a in rows if a.kind == "package"), key=lambda x: -len(x[0])),
+                "classes": {a.value: a.domain for a in rows if a.kind == "class"},
+                "methods": {a.value: a.domain for a in rows if a.kind == "method"},
+                "tables": {a.value.upper(): a.domain for a in rows if a.kind == "table"},
+            }
+        return self._owners
+
+    def _by_package(self, package: str | None) -> str | None:
+        if not package:
+            return None
+        return next((d for p, d in self.owners()["packages"] if package == p or package.startswith(p + ".")), None)
 
     def modules(self) -> list[tuple[str, str, str, bool]]:
         """The domain modules in the monolith, (kind, value, domain, deprecated), longest value first: their folders
@@ -116,12 +142,27 @@ class _Graph:
         return None
 
     def domain_of(self, node: Node) -> str | None:
-        """The domain migrated code belongs to: a module's in the monolith, or the one a service repository serves.
-        None for legacy code."""
+        """The domain code belongs to: a service repository's, a domain module's in the monolith, else (legacy code)
+        the owner the Studio registered, the most specific first: the method (of a class split between domains),
+        the class, then the longest package; a table's owner. None when no domain owns it."""
         if self.repo.role == "service":
             return self.repo.domain
         module = self.module_of(node)
-        return module[0] if module else None
+        if module:
+            return module[0]
+        owners = self.owners()
+        attrs = node.attrs or {}
+        if node.kind == "table":
+            return owners["tables"].get(node.fqn.upper())
+        if node.kind in TYPES:
+            return owners["classes"].get(node.fqn) or self._by_package(attrs.get("package"))
+        if node.kind == "method":
+            cls = attrs.get("class") or ""
+            return (owners["methods"].get(f"{cls}#{attrs.get('method')}") or owners["classes"].get(cls)
+                    or self._by_package(self.package(node)))
+        package = self.package(node) if node.blob_sha else None  # an endpoint, a job, a page: its file's class
+        cls = self._classes.get(node.blob_sha) if node.blob_sha else None
+        return (owners["classes"].get(cls) if cls else None) or self._by_package(package)
 
     def lifecycle(self, node: Node) -> str:
         """legacy (the monolith's own code), module (a domain module carved out in the monolith, the canary),
@@ -427,6 +468,7 @@ def impact(project: str, feature: dict | None = None, files: list[dict] | None =
                 users = [e for e in g.edges([nid], ("reads", "writes"), reverse=True) if e.src not in nodes]
                 if users:
                     tables.append({"kind": "table", "name": n.fqn, "confidence": "high", "lifecycle": "legacy",
+                                   "domain": g.domain_of(n),
                                    "summary": f"also used by {len(users)} SQL statement(s) outside the feature",
                                    "citations": []})
         readiness = (round(inside_total / (inside_total + outside_total), 2) if inside_total else None)
@@ -561,6 +603,11 @@ def register_anchors(project: str, domains: list[dict], features: list[dict]) ->
                      for p in d.get("owned_packages") or []]
             rows += [Anchor(project=project, domain=d["key"], feature=None, kind="table", value=t.upper())
                      for t in d.get("owned_tables") or []]
+            # classes and methods (of a class split between domains) found from the code map's clusters
+            rows += [Anchor(project=project, domain=d["key"], feature=None, kind="class", value=c)
+                     for c in d.get("owned_classes") or []]
+            rows += [Anchor(project=project, domain=d["key"], feature=None, kind="method", value=m)
+                     for m in d.get("owned_methods") or []]
             rows += [Anchor(project=project, domain=d["key"], feature=None, kind="module_package", value=p)
                      for p in d.get("module_packages") or []]
             rows += [Anchor(project=project, domain=d["key"], feature=None, kind="module_path",
@@ -593,6 +640,12 @@ def register_anchors(project: str, domains: list[dict], features: list[dict]) ->
             for t in d.get("owned_tables") or []:
                 if t.upper() not in tables:
                     unresolved.append({"domain": d["key"], "value": t, "reason": "no SQL uses this table"})
+            for c in d.get("owned_classes") or []:
+                if c not in classes:
+                    unresolved.append({"domain": d["key"], "value": c, "reason": "no such class in the code"})
+            for m in d.get("owned_methods") or []:
+                if m.split("#", 1)[0] not in classes:
+                    unresolved.append({"domain": d["key"], "value": m, "reason": "no such class in the code"})
         return _result(True, "", graphs[0].snap.sha, registered=len(rows), unresolved=unresolved)
 
 

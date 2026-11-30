@@ -580,6 +580,8 @@ export interface Domain {
   default_workflow: string | null;
   owned_tables: string[] | null;
   owned_packages: string[] | null;
+  // classes and "Class#method" of classes split between domains, found from the code map's clusters (editable)
+  owned_code?: { classes?: string[]; methods?: string[]; contested?: string[]; derived?: { sha: string; clusters: string[]; items: string[] } } | null;
   direct_calls?: string[] | null;
   migration_order?: number | null; // 1 first; null: not placed in the migration order yet (listed after)
   workflows?: { key: string; name: string; agents: string[]; code_agents: string[]; when_needed?: string[]; monolith_agents?: string[]; repository_from?: Record<string, string>; hints?: Record<string, string> }[]; // the workflows this domain uses; when_needed: code agents skipped for domain-only features; hints: which repository an agent's is
@@ -696,6 +698,8 @@ export interface DomainUpdate {
   default_workflow?: string;
   owned_tables?: string[];
   owned_packages?: string[];
+  owned_classes?: string[];
+  owned_methods?: string[];
   direct_calls?: string[];
 }
 

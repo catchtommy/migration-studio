@@ -44,7 +44,8 @@ class CodeFact(BaseModel):
     summary: str = ""
     confidence: Literal["high", "low"] = "high"  # low: resolved by heuristics (reflection, XML wiring, string SQL)
     lifecycle: Lifecycle | None = None
-    # The domain migrated code belongs to (a module's, a service's); None for legacy code or when the graph can't say
+    # The domain that owns the code: a module's or a service's; legacy code by the domains' ownership (method, class,
+    # longest package; a table's owner). None when no domain owns it, or the graph can't say
     domain: str | None = None
     citations: list[Citation] = Field(default_factory=list)
 
@@ -140,6 +141,10 @@ class DomainAnchor(BaseModel):
     # Their folders in the monolith (domain_module_dir_pattern, ...): when given, these decide, as the legacy code may
     # be in a package of the module's name
     module_paths: list[str] = Field(default_factory=list)
+    # Classes, and methods ("Class#method") of classes split between domains, found from the code map's clusters:
+    # they come before the packages when the graph says whose code is whose (contract v1.7)
+    owned_classes: list[str] = Field(default_factory=list)
+    owned_methods: list[str] = Field(default_factory=list)
 
 
 class FeatureAnchor(BaseModel):
@@ -293,6 +298,18 @@ class DriftResult(BrainResult):
     broken_entry_points: list[dict] = Field(default_factory=list)  # {key, domain, feature, value}: matches no code
     uncovered_entry_points: list[dict] = Field(default_factory=list)  # {key, domain, name, handler, citations}
     foreign_writes: list[dict] = Field(default_factory=list)  # {key, table, owner, written_by}
+
+
+class ClusterMembers(BrainResult):
+    """The code of code map clusters at a commit: {cluster: {"classes": [...], "methods": ["Class#method"]}}."""
+
+    members: dict[str, dict] = Field(default_factory=dict)
+
+
+class CodeOwners(BrainResult):
+    """The domain owning the code at each reference ("path" or "path:line"): {ref: {domain, code, found}}."""
+
+    owners: dict[str, dict] = Field(default_factory=dict)
 
 
 class RepoRegistration(BaseModel):

@@ -322,6 +322,9 @@ class DomainUpdate(BaseModel):
     description: str | None = None
     owned_tables: list[str] | None = None
     owned_packages: list[str] | None = None
+    # fully qualified classes, and "Class#method" of classes split between domains (owned_code)
+    owned_classes: list[str] | None = None
+    owned_methods: list[str] | None = None
     direct_calls: list[str] | None = None  # other domains' keys this domain may call without an orchestrator
     context: str | None = None
     agent_inputs: dict[str, AgentInputsIn] | None = None  # keyed by agent
@@ -337,6 +340,7 @@ class DomainOut(ORM):
     default_workflow: str | None
     owned_tables: list[str] | None
     owned_packages: list[str] | None
+    owned_code: dict | None = None  # {"classes", "methods", "contested", "derived"}: found from the code map
     direct_calls: list[str] | None = None
     migration_order: int | None = None  # 1 first; None: not placed yet (listed after the others)
     # The migration workflows this domain uses (its new runs', then its earlier runs'): which agents to configure

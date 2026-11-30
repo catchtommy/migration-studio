@@ -36,8 +36,10 @@ TASK_PACK = ("modular_monolith", "monolith_orchestrator", "microservice_scaffold
 INTRO = ("Facts from the code graph about the code this step works on, each with the file and lines it comes from. "
          "Start from them instead of searching the code for what they already say, and read the cited lines before "
          "you rely on one: a fact marked *low confidence* was resolved by heuristics (reflection, XML wiring, SQL "
-         "built in strings) and may be wrong. The graph holds the monolith's code and merged migrated code only: "
-         "what this run has built so far is in the workspace, not here.")
+         "built in strings) and may be wrong. A fact names the domain that owns its code when one does (its module "
+         "or service, else the class or method, then the package a domain owns): code another domain owns is a "
+         "dependency on that domain. The graph holds the monolith's code and merged migrated code only: what this "
+         "run has built so far is in the workspace, not here.")
 
 
 def _query(ctx: AgentContext) -> BrainResult | None:
@@ -59,12 +61,50 @@ def _query(ctx: AgentContext) -> BrainResult | None:
 
 def _fact(f: CodeFact) -> str:
     where = ", ".join(c.label() for c in f.citations)
-    line = f"- `{f.name}` ({f.kind}{', ' + f.lifecycle if f.lifecycle else ''})"
+    line = f"- `{f.name}` ({f.kind}{', ' + f.lifecycle if f.lifecycle else ''}{', ' + f.domain if f.domain else ''})"
     if f.summary:
         line += f": {f.summary}"
     if f.confidence == "low":
         line += " *low confidence*"
     return line + (f" [{where}]" if where else "")
+
+
+def _reach(result: ImpactResult, own: str | None) -> list[str]:
+    """Which other domains the feature's code reaches and how, by the domains' ownership the graph knows: their
+    code on the feature's path, their classes calling it, the tables of theirs it uses."""
+    if not own:
+        return []
+    from collections import Counter, defaultdict
+
+    reached: Counter = Counter()
+    callers: Counter = Counter()
+    tables: dict[str, list[str]] = defaultdict(list)
+    for r in result.files:
+        if r.domain and r.domain != own and r.reason != "calls the feature's code":
+            reached[r.domain] += 1
+    for f in result.callers:
+        if f.domain and f.domain != own:
+            if f.kind == "table":
+                tables[f.domain].append(f.name)
+            else:
+                callers[f.domain] += 1
+    domains = sorted(set(reached) | set(callers) | set(tables))
+    if not domains:
+        return []
+    lines = ["### Other domains this feature's code reaches (whose code it is, as the domains own it)"]
+    for d in domains:
+        parts = []
+        if reached[d]:
+            parts.append(f"{reached[d]} file(s) of its code on the feature's path")
+        if callers[d]:
+            parts.append(f"{callers[d]} of its classes call the feature's code")
+        if tables[d]:
+            parts.append("tables " + ", ".join(f"`{t}`" for t in tables[d][:8]))
+        lines.append(f"- {d}: {'; '.join(parts)}")
+    unowned = sum(1 for r in result.files if not r.domain)
+    if unowned:
+        lines.append(f"- no domain owns {unowned} file(s) on the path: read them to say whose they are")
+    return lines
 
 
 MAX_DEPRECATED = 3  # deprecated modules a brief names the replacing service's endpoints of
@@ -132,10 +172,11 @@ def _render(result: BrainResult, own: str | None = None) -> list[str]:
     if isinstance(result, ImpactResult):
         if result.readiness is not None:
             lines.append(f"Extraction readiness: {result.readiness:.0%}")
+        lines += _reach(result, own)
         for title, refs in (("Files it touches", result.files), ("Shared hotspots", result.hotspots)):
             if refs:
-                lines += [f"### {title}", *(f"- `{r.path}` ({r.repo}){': ' + r.reason if r.reason else ''}"
-                                            for r in refs)]
+                lines += [f"### {title}", *(f"- `{r.path}` ({r.repo}{', ' + r.domain if r.domain else ''})"
+                                            f"{': ' + r.reason if r.reason else ''}" for r in refs)]
         if result.callers:
             lines += ["### Callers", *(_fact(f) for f in result.callers)]
     by_kind: dict[str, list[CodeFact]] = {}

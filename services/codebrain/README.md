@@ -83,6 +83,12 @@ message listeners, with the tables each writes and reads and the code outside th
 `files` add to them, or stand alone. `GET /v1/discovery/drift` measures the code against the registered domains and
 features after each sync. All are worked out once per indexed commit.
 
+**Whose code is whose.** Every fact, impact file, the drift and the domain map name the domain that owns the code,
+the most specific first: a domain module or service; then an owned method (`Class#method`, of a class split between
+domains), an owned class, the longest owned package; a table's owner. The Studio turns the clusters each approved
+bounded context was made of into owned classes and methods (`POST /v1/discovery/cluster-members`, by name, so they
+outlast the commit), and checks a functional allocation's code references against their owners (`POST /v1/owners`).
+
 To judge how a monolith clusters without its code leaving the bank:
 
 ```bash

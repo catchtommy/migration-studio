@@ -97,7 +97,8 @@ LATER_COLUMNS = {("stage_executions", "rerun"), ("runs", "repository"), ("runs",
                  ("runs", "agents_kept_at"), ("stage_executions", "usage"), ("runs", "pending_change"),
                  ("features", "used_by"), ("stage_executions", "inputs"), ("stage_executions", "prompt"),
                  ("features", "moved_from"), ("domains", "direct_calls"), ("contracts", "binding"),
-                 ("domains", "migration_order"), ("runs", "executor"), ("runs", "stop_reason"), ("runs", "waiting_on")}
+                 ("domains", "migration_order"), ("runs", "executor"), ("runs", "stop_reason"), ("runs", "waiting_on"),
+                 ("domains", "owned_code")}
 
 
 def _add_missing_columns(conn) -> None:

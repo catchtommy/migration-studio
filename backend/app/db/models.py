@@ -267,6 +267,9 @@ class Domain(Base):
     # that belong to this domain. No other domain's service may use them directly.
     owned_tables: Mapped[list | None] = mapped_column(JSONText)
     owned_packages: Mapped[list | None] = mapped_column(JSONText)
+    # Classes and methods ("Class#method", of a class split between domains) the domain owns, found from the code
+    # map's clusters at approval and editable like the packages: {"classes", "methods", "contested", "derived"}
+    owned_code: Mapped[dict | None] = mapped_column(JSONText)
     # Other domains this domain may call directly through their API, without an orchestrator (a subdomain, a utility
     # API domain). Every other domain is reached through the orchestrator. Set by a person, never by an agent.
     direct_calls: Mapped[list | None] = mapped_column(JSONText)

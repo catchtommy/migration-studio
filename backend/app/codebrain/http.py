@@ -11,7 +11,7 @@ import urllib.request
 
 from pydantic import BaseModel, ValidationError
 
-from app.codebrain.models import (AnchorReport, BrainResult, BrainStatus, CodeMap, CoverageResult, DriftResult, EntryPoints, DomainAnchor, DomainMapResult, GraphDiff,
+from app.codebrain.models import (AnchorReport, BrainResult, BrainStatus, ClusterMembers, CodeMap, CodeOwners, CoverageResult, DriftResult, EntryPoints, DomainAnchor, DomainMapResult, GraphDiff,
                                   GraphView, RepoReport, ResolveResult, SourceResult, FeatureAnchor, FeaturePack,
                                   FeatureRef, FileRef, ImpactResult, ModuleStateResult, ParityResult, ReuseResult,
                                   SyncTicket, TaskPack)
@@ -114,6 +114,14 @@ class HttpCodeBrain:
             body["clusters"] = list(clusters)
         return self._call(EntryPoints, "POST", "/v1/discovery/entry-points", body=body,
                           timeout=COVERAGE_TIMEOUT_SECONDS)
+
+    def cluster_members(self, project, clusters, sha=None) -> ClusterMembers:
+        return self._call(ClusterMembers, "POST", "/v1/discovery/cluster-members",
+                          body={"project": project, "clusters": list(clusters), "sha": sha},
+                          timeout=COVERAGE_TIMEOUT_SECONDS)
+
+    def owners(self, project, refs, sha=None) -> CodeOwners:
+        return self._call(CodeOwners, "POST", "/v1/owners", body={"project": project, "refs": list(refs), "sha": sha})
 
     def drift(self, project: str, sha: str | None = None) -> DriftResult:
         answer = self._call(DriftResult, "GET", "/v1/discovery/drift", {"project": project, "sha": sha},

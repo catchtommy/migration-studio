@@ -2,7 +2,7 @@
 agents searching the code with their own tools. Also what the Studio falls back to when a connected Code Brain
 can't answer."""
 
-from app.codebrain.models import (AnchorReport, BrainStatus, CodeMap, CoverageResult, DriftResult, EntryPoints, DomainAnchor, DomainMapResult, GraphDiff, GraphView,
+from app.codebrain.models import (AnchorReport, BrainStatus, ClusterMembers, CodeMap, CodeOwners, CoverageResult, DriftResult, EntryPoints, DomainAnchor, DomainMapResult, GraphDiff, GraphView,
                                   RepoReport, ResolveResult, SourceResult, FeatureAnchor, FeaturePack, FeatureRef,
                                   FileRef, ImpactResult, ModuleStateResult, ParityResult, ReuseResult, SyncTicket,
                                   TaskPack)
@@ -53,6 +53,12 @@ class NullCodeBrain:
 
     def entry_points(self, project, packages=None, files=None, sha=None, clusters=None) -> EntryPoints:
         return EntryPoints(**self._base())
+
+    def cluster_members(self, project, clusters, sha=None) -> ClusterMembers:
+        return ClusterMembers(**self._base())
+
+    def owners(self, project, refs, sha=None) -> CodeOwners:
+        return CodeOwners(**self._base())
 
     def drift(self, project: str, sha: str | None = None) -> DriftResult:
         return DriftResult(**self._base())

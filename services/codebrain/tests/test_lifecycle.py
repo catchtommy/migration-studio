@@ -169,9 +169,10 @@ def test_another_domains_feature_sees_whose_deprecated_module_it_reaches(tmp_pat
     facts = {f["name"]: f for f in query.feature_context("p", "customer", "close")["facts"]}
     assert facts["LoanModuleService.get"]["lifecycle"] == "deprecated"
     assert facts["LoanModuleService.get"]["domain"] == "loan"
-    assert facts["CustomerCloser.close"]["lifecycle"] == "legacy" and facts["CustomerCloser.close"]["domain"] is None
+    # legacy code is labelled with the domain that owns it (here by its package)
+    assert facts["CustomerCloser.close"]["lifecycle"] == "legacy" and facts["CustomerCloser.close"]["domain"] == "customer"
     files = {f["path"]: f for f in query.impact("p", feature={"domain": "customer", "key": "close"})["files"]}
     loan = files[f"{M}/LoanModuleService.java"]
     assert (loan["lifecycle"], loan["domain"]) == ("deprecated", "loan")
     own = files["src/main/java/com/acme/customer/CustomerCloser.java"]
-    assert (own["lifecycle"], own["domain"], own["reason"]) == ("legacy", None, "in the feature's code")
+    assert (own["lifecycle"], own["domain"], own["reason"]) == ("legacy", "customer", "in the feature's code")

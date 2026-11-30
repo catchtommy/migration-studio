@@ -31,19 +31,31 @@ const opLabel = (operation: string) => (operation === FEATURES_OP ? "Feature lis
 const lines = (text: string) => text.split("\n").map((l) => l.trim()).filter(Boolean);
 
 /** Tables and Java packages this domain owns: given to agents and enforced by the boundary check. */
-function Boundary({ domain }: { domain: Domain }) {
+export function Boundary({ domain }: { domain: Domain }) {
   const queryClient = useQueryClient();
   const [tables, setTables] = useState((domain.owned_tables ?? []).join("\n"));
   const [packages, setPackages] = useState((domain.owned_packages ?? []).join("\n"));
+  const [classes, setClasses] = useState((domain.owned_code?.classes ?? []).join("\n"));
+  const [methods, setMethods] = useState((domain.owned_code?.methods ?? []).join("\n"));
+  const contested = domain.owned_code?.contested ?? [];
   const [direct, setDirect] = useState<string[]>(domain.direct_calls ?? []);
   const { data: domains } = useDomains();
   const others = (domains ?? []).filter((d) => d.key !== domain.key);
   const dirty =
     lines(tables).join() !== (domain.owned_tables ?? []).join() ||
     lines(packages).join() !== (domain.owned_packages ?? []).join() ||
+    lines(classes).join() !== (domain.owned_code?.classes ?? []).join() ||
+    lines(methods).join() !== (domain.owned_code?.methods ?? []).join() ||
     [...direct].sort().join() !== [...(domain.direct_calls ?? [])].sort().join();
   const save = useMutation({
-    mutationFn: () => api.updateDomain(domain.key, { owned_tables: lines(tables), owned_packages: lines(packages), direct_calls: direct }),
+    mutationFn: () =>
+      api.updateDomain(domain.key, {
+        owned_tables: lines(tables),
+        owned_packages: lines(packages),
+        owned_classes: lines(classes),
+        owned_methods: lines(methods),
+        direct_calls: direct,
+      }),
     onSuccess: (d) => {
       queryClient.setQueryData(["domain", domain.key], d);
       queryClient.invalidateQueries({ queryKey: ["domains"] });
@@ -69,7 +81,27 @@ function Boundary({ domain }: { domain: Domain }) {
           <Field label="Owned Java packages" hint="One per line, e.g. com.acme.customer">
             <textarea rows={8} className={`${inputClass} font-mono text-xs`} value={packages} onChange={(e) => setPackages(e.target.value)} />
           </Field>
+          <Field label="Owned classes" hint="Code owned where its package isn't: one fully qualified class per line">
+            <textarea rows={6} className={`${inputClass} font-mono text-xs`} value={classes} onChange={(e) => setClasses(e.target.value)} />
+          </Field>
+          <Field label="Owned methods" hint="Of a class split between domains: Class#method, one per line">
+            <textarea rows={6} className={`${inputClass} font-mono text-xs`} value={methods} onChange={(e) => setMethods(e.target.value)} />
+          </Field>
         </div>
+        {domain.owned_code?.derived && (
+          <p className="text-xs text-subtle">
+            {domain.owned_code.derived.items.length} classes and methods were found from code map clusters {domain.owned_code.derived.clusters.join(", ")} when
+            the bounded contexts were approved; what you add stays when they are found again. Whose code is whose: the most specific first (a method, its
+            class, then the longest package).
+          </p>
+        )}
+        {contested.length > 0 && (
+          <div className="rounded-md border border-warn/40 bg-warn/5 p-3 text-xs" role="alert">
+            <p className="font-medium text-warn">Contested: the code map put these in this domain's clusters and another's, so neither owns them yet ({contested.length})</p>
+            <p className="mt-1 break-all font-mono">{contested.slice(0, 40).join(", ")}{contested.length > 40 ? ` and ${contested.length - 40} more` : ""}</p>
+            <p className="mt-1 text-subtle">Add the ones this domain owns above (a class, or Class#method); leave the rest to the other domain.</p>
+          </div>
+        )}
         <fieldset className="card space-y-2 p-4">
           <legend className="px-1 text-sm font-medium">Direct calls</legend>
           <p className="text-xs text-subtle">

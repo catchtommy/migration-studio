@@ -34,6 +34,8 @@ class DomainAnchor(BaseModel):
     owned_tables: list[str] = Field(default_factory=list)
     module_packages: list[str] = Field(default_factory=list)  # its modules in the monolith (domain, orchestrator)
     module_paths: list[str] = Field(default_factory=list)  # their folders in the monolith: these decide when given
+    owned_classes: list[str] = Field(default_factory=list)  # found from the code map's clusters (fully qualified)
+    owned_methods: list[str] = Field(default_factory=list)  # "Class#method" of classes split between domains
 
 
 class FeatureAnchor(BaseModel):
@@ -231,6 +233,30 @@ class EntryPointsAsk(BaseModel):
 def code_map(project: str, sha: str | None = None) -> dict:
     from codebrain import discovery
     return discovery.code_map(project, sha)
+
+
+class MembersAsk(BaseModel):
+    project: str
+    clusters: list[str]
+    sha: str | None = None
+
+
+class OwnersAsk(BaseModel):
+    project: str
+    refs: list[str]
+    sha: str | None = None
+
+
+@app.post("/v1/discovery/cluster-members", dependencies=guard)
+def cluster_members(body: MembersAsk) -> dict:
+    from codebrain import discovery
+    return discovery.cluster_members(body.project, body.clusters, body.sha)
+
+
+@app.post("/v1/owners", dependencies=guard)
+def owners(body: OwnersAsk) -> dict:
+    from codebrain import discovery
+    return discovery.owners(body.project, body.refs, body.sha)
 
 
 @app.get("/v1/discovery/drift", dependencies=guard)

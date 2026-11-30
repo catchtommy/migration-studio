@@ -110,6 +110,19 @@ def update_domain(key: str, body: DomainUpdate, db: Session = Depends(get_db)):
         values = getattr(body, field)
         if values is not None:
             setattr(domain, field, list(dict.fromkeys(v.strip() for v in values if v.strip())))
+    if body.owned_classes is not None or body.owned_methods is not None:
+        code = dict(domain.owned_code or {})
+        for field, key in (("owned_classes", "classes"), ("owned_methods", "methods")):
+            values = getattr(body, field)
+            if values is not None:
+                cleaned = list(dict.fromkeys(v.strip() for v in values if v.strip()))
+                if key == "methods" and any("#" not in v for v in cleaned):
+                    raise HTTPException(422, "Owned methods are written Class#method, e.g. com.acme.CommonService#find")
+                code[key] = cleaned
+        # a contested item someone assigned is no longer contested
+        code["contested"] = [c for c in code.get("contested") or []
+                             if c not in set(code.get("classes") or []) | set(code.get("methods") or [])]
+        domain.owned_code = code
     if body.direct_calls is not None:
         wanted = list(dict.fromkeys(v.strip() for v in body.direct_calls if v.strip()))
         known = set(db.scalars(select(Domain.key).where(Domain.project == domain.project)))

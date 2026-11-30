@@ -42,7 +42,9 @@ def anchors(project: str) -> tuple[list[DomainAnchor], list[FeatureAnchor]]:
     with session_scope() as s:
         domains = [DomainAnchor(key=d.key, name=d.name or "", owned_packages=list(d.owned_packages or []),
                                 owned_tables=list(d.owned_tables or []), module_packages=_module_packages(project, d.key),
-                                module_paths=_module_paths(project, d.key))
+                                module_paths=_module_paths(project, d.key),
+                                owned_classes=list((d.owned_code or {}).get("classes") or []),
+                                owned_methods=list((d.owned_code or {}).get("methods") or []))
                    for d in s.scalars(select(Domain).where(Domain.project == project)) if d.key not in RESERVED]
         keys = {d.key for d in domains}
         features = [FeatureAnchor(feature=FeatureRef(domain=f.domain, key=f.key), name=f.name or "",
@@ -148,11 +150,67 @@ def service_repos(project: str) -> list[RepoRegistration]:
     return list(found.values())
 
 
+def derive_owned_code(project: str) -> str | None:
+    """After bounded contexts are approved with the code map's clusters each is made of: the classes (and methods,
+    of a class split between domains) of those clusters become what each domain owns, by name, so they outlast the
+    commit. A class or method two domains' clusters both hold is contested: owned by neither, shown on both. What
+    people added by hand stays; what an earlier approval derived is replaced. Once per approval. Returns a problem
+    to report, or None."""
+    from collections import defaultdict
+
+    from app import discovery_store
+    from app.db.models import Setting
+
+    with session_scope() as s:
+        row = s.get(Setting, (project, discovery_store.CONTEXTS_SETTING))
+        value = dict(row.value or {}) if row is not None and row.value else {}
+    clusters: dict[str, list[str]] = value.get("clusters") or {}
+    sha, run_id = value.get("code_map_sha"), value.get("run_id")
+    if not sha or not any(clusters.values()) or value.get("derived_run") == run_id:
+        return None
+    ids = sorted({c for cs in clusters.values() for c in cs})
+    answer = get_codebrain(project).cluster_members(project, ids, sha)
+    if not answer.available:  # tried again at the next registration
+        return f"The domains' code couldn't be found from the code map's clusters: {answer.message}"
+    claims: dict[str, set[str]] = defaultdict(set)  # class or Class#method -> the domains whose clusters hold it
+    for domain, cs in clusters.items():
+        for c in cs:
+            m = answer.members.get(c) or {}
+            for unit in [*(m.get("classes") or []), *(m.get("methods") or [])]:
+                claims[unit].add(domain)
+    contested = {u for u, ds in claims.items() if len(ds) > 1}
+    with session_scope() as s:
+        for domain, cs in clusters.items():
+            d = s.get(Domain, (project, domain))
+            if d is None or not cs:
+                continue
+            mine = {u for u, ds in claims.items() if domain in ds}
+            derived = sorted(mine - contested)
+            code = dict(d.owned_code or {})
+            before = set((code.get("derived") or {}).get("items") or [])
+            own_classes = [c for c in code.get("classes") or [] if c not in before]  # added by hand: kept
+            own_methods = [m for m in code.get("methods") or [] if m not in before]
+            code["classes"] = sorted(set(own_classes) | {u for u in derived if "#" not in u})
+            code["methods"] = sorted(set(own_methods) | {u for u in derived if "#" in u})
+            code["contested"] = sorted((mine & contested) - set(code["classes"]) - set(code["methods"]))
+            code["derived"] = {"sha": sha, "clusters": cs, "run_id": run_id, "items": derived}
+            d.owned_code = code
+        row = s.get(Setting, (project, discovery_store.CONTEXTS_SETTING))
+        if row is not None:
+            row.value = {**(row.value or {}), "derived_run": run_id}
+    return None
+
+
 def register(project: str) -> AnchorReport | None:
     """Register the project's domains and features with its graph now, and keep what it said. None: no graph."""
     if not enabled(project):
         return None
     brain = get_codebrain(project)
+    try:
+        derived_problem = derive_owned_code(project)
+    except Exception as e:  # noqa: BLE001 - the anchors are registered without it; tried again next time
+        log.exception("Finding project %s's domains' code from the code map failed", project)
+        derived_problem = f"The domains' code couldn't be found from the code map's clusters: {e}"
     domains, features = anchors(project)
     error = None
     try:
@@ -175,6 +233,8 @@ def register(project: str) -> AnchorReport | None:
     except Exception as e:  # noqa: BLE001 - the anchors are registered; the repositories next time
         log.exception("Registering project %s's service repositories with its code graph failed", project)
         error = f"{error + '; ' if error else ''}Service repositories not registered: {e}"
+    if derived_problem:
+        error = f"{error + '; ' if error else ''}{derived_problem}"
     with session_scope() as s:
         state = s.get(CodeGraphState, project) or CodeGraphState(project=project, provider=brain.name)
         state.provider = brain.name

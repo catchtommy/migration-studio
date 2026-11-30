@@ -569,6 +569,13 @@ or out of scope. The domain features agent gets the domain's entry points (URLs,
 each with the tables it writes and reads and the code outside the domain it reaches. The same clusters are on the
 Code graph page's **Code map** tab, for the reviewer at the gate. Without a graph, discovery works as before.
 
+Each context records the clusters it is made of. Approving them turns those clusters into what each domain owns, as
+classes and, for a class serving several domains, methods (`Class#method`), shown and editable on the domain's
+**Boundary** tab next to its packages; code two domains' clusters both hold is marked contested for someone to settle.
+From then on every code fact names the domain that owns the code (method, class, then package), the dependency step
+starts from which other domains a feature's code reaches, and a functional allocation that keeps another domain's code
+in this one must say why.
+
 1. **Find the bounded contexts** (workflow *Discover bounded contexts*, one run for the whole monolith). The
    *Bounded contexts* agent writes `bounded-contexts.md` and `bounded-contexts.yaml`: each context's key, name,
    description, owned packages and tables, entry points and dependencies. On a large codebase, use *Where to look &

@@ -97,7 +97,7 @@ def test_the_contract_covers_every_port_method():
                "domain_map": "domainMap", "source": "source", "resolve": "resolve",
                "register_repos": "registerRepos", "coverage": "coverage",
                "code_map": "codeMap", "entry_points": "entryPoints",
-               "drift": "drift"}
+               "drift": "drift", "cluster_members": "clusterMembers", "owners": "owners"}
     port = {n for n in vars(CodeBrain) if not n.startswith("_") and callable(getattr(CodeBrain, n))}
     assert port == set(methods)
     assert set(methods.values()) <= operations

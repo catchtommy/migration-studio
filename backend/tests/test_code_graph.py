@@ -60,7 +60,8 @@ def test_changes_to_domains_and_features_reach_the_graph(client, graph):
     assert body["project"] == projects.DEFAULT
     assert {"key": "cg-loan", "name": "Loans", "owned_packages": [], "owned_tables": [],
             "module_packages": ["com.acme.cgloan", "com.acme.orchestrator.cgloan"],
-            "module_paths": ["cg-loan-domain", "cg-loan-orchestrator"]} in body["domains"]
+            "module_paths": ["cg-loan-domain", "cg-loan-orchestrator"],
+            "owned_classes": [], "owned_methods": []} in body["domains"]
     feature = next(f for f in body["features"] if f["feature"] == {"domain": "cg-loan", "key": "create-loan"})
     assert feature["entry_points"] == ["/loan/create.do", "Gone.go"]
     assert all(d["key"] != "_monolith" for d in body["domains"])
@@ -639,3 +640,139 @@ def test_a_domain_shows_the_clusters_it_was_found_from(client, graph, no_recorde
     Stub.answers[("GET", "/v1/discovery/code-map")] = (200, {**CODE_MAP, "graph_sha": "ffff000011112222"})
     d = client.get("/api/code-graph/domains/cg-loan/clusters").json()
     assert not d["available"] and "isn't available any more" in d["message"] and d["clusters"] == []
+
+
+def _clusters_recorded(contexts_yaml, sha="abcdef0123456789", run_id="run-own"):
+    from app import discovery_store
+    from app.db.session import session_scope
+    discovery_store.remember_code_map(projects.DEFAULT, run_id, sha)
+    with session_scope() as s:
+        discovery_store._save_recorded(s, projects.DEFAULT, run_id,
+                                       discovery_store.parse_bounded_contexts(contexts_yaml))
+
+
+def _domain_code(key):
+    from app.db.models import Domain
+    from app.db.session import session_scope
+    with session_scope() as s:
+        return dict(s.get(Domain, (projects.DEFAULT, key)).owned_code or {})
+
+
+def test_approved_clusters_become_what_each_domain_owns(client, graph, no_recorded_contexts):
+    for key in ("cg-loan", "cg-cust"):
+        assert client.post("/api/domains", json={"key": key, "name": key}).status_code == 201
+    try:
+        _clusters_recorded("contexts:\n  - key: cg-loan\n    name: Loan\n    clusters: [c1, c3]\n"
+                           "  - key: cg-cust\n    name: Customer\n    clusters: [c2, c3]\n")
+        Stub.answers[("POST", "/v1/discovery/cluster-members")] = (200, {**OK, "graph_sha": "abcdef0123456789",
+            "members": {"c1": {"classes": ["com.acme.all.LoanDao"], "methods": ["com.acme.all.CommonService#loan1"]},
+                        "c2": {"classes": ["com.acme.all.CustDao"], "methods": ["com.acme.all.CommonService#cust1"]},
+                        "c3": {"classes": ["com.acme.all.Rates"], "methods": []}}})
+        client.post("/api/code-graph/connect")
+        loan = _domain_code("cg-loan")
+        assert loan["classes"] == ["com.acme.all.LoanDao"] and loan["methods"] == ["com.acme.all.CommonService#loan1"]
+        assert loan["contested"] == ["com.acme.all.Rates"]  # both domains' clusters hold it: neither owns it yet
+        assert loan["derived"]["clusters"] == ["c1", "c3"] and loan["derived"]["sha"] == "abcdef0123456789"
+        assert _domain_code("cg-cust")["methods"] == ["com.acme.all.CommonService#cust1"]
+        sent = [c for c in Stub.seen if c["path"] == "/v1/anchors"][-1]["body"]["domains"]
+        anchor = next(d for d in sent if d["key"] == "cg-loan")
+        assert anchor["owned_classes"] == ["com.acme.all.LoanDao"]
+        assert anchor["owned_methods"] == ["com.acme.all.CommonService#loan1"]
+        asked = [c for c in Stub.seen if c["path"] == "/v1/discovery/cluster-members"]
+        assert asked[-1]["body"] == {"project": projects.DEFAULT, "clusters": ["c1", "c2", "c3"],
+                                     "sha": "abcdef0123456789"}
+
+        # someone settles the contested class and adds one by hand; the domain API checks the method form
+        r = client.put("/api/domains/cg-loan", json={"owned_classes": ["com.acme.all.LoanDao", "com.acme.all.Rates",
+                                                                       "com.acme.all.Extra"]})
+        assert r.status_code == 200 and r.json()["owned_code"]["contested"] == []
+        assert client.put("/api/domains/cg-loan", json={"owned_methods": ["NoHash"]}).status_code == 422
+
+        # derived once per approval; a new approval replaces what was derived, and keeps what people added
+        before = len(asked)
+        client.post("/api/code-graph/connect")
+        assert len([c for c in Stub.seen if c["path"] == "/v1/discovery/cluster-members"]) == before
+        _clusters_recorded("contexts:\n  - key: cg-loan\n    name: Loan\n    clusters: [c2]\n", run_id="run-own-2")
+        client.post("/api/code-graph/connect")
+        loan = _domain_code("cg-loan")
+        assert loan["classes"] == ["com.acme.all.CustDao", "com.acme.all.Extra", "com.acme.all.Rates"]
+        assert "com.acme.all.LoanDao" not in loan["classes"]  # derived before, not any more
+    finally:
+        for key in ("cg-loan", "cg-cust"):
+            client.delete(f"/api/domains/{key}?with_runs=true")
+
+
+def test_a_cluster_ids_commit_that_is_gone_is_reported_and_tried_again(client, graph, no_recorded_contexts):
+    assert client.post("/api/domains", json={"key": "cg-loan", "name": "Loan"}).status_code == 201
+    try:
+        _clusters_recorded("contexts:\n  - key: cg-loan\n    name: Loan\n    clusters: [c1]\n")
+        Stub.answers[("POST", "/v1/discovery/cluster-members")] = (200, {**OK, "available": False,
+                                                                         "message": "isn't indexed any more"})
+        state = client.post("/api/code-graph/connect").json()
+        assert "couldn't be found from the code map's clusters: isn't indexed any more" in state["anchors"]["error"]
+        assert _domain_code("cg-loan") == {}
+    finally:
+        client.delete("/api/domains/cg-loan?with_runs=true")
+
+
+def test_the_dependency_brief_says_which_other_domains_the_feature_reaches(client, graph):
+    from app.agents.code_facts import code_facts_brief
+    Stub.answers[("POST", "/v1/impact")] = (200, {**OK, "graph_sha": "abc", "files": [
+        {"repo": "monolith", "path": "src/Loan.java", "reason": "in the feature's code", "lifecycle": "legacy",
+         "domain": "loan"},
+        {"repo": "monolith", "path": "src/CustCheck.java", "reason": "in the feature's code", "lifecycle": "legacy",
+         "domain": "customer"},
+        {"repo": "monolith", "path": "src/Misc.java", "reason": "in the feature's code", "lifecycle": "legacy"}],
+        "callers": [{"kind": "caller", "name": "Fraud.scan", "domain": "fraud", "citations": [CITE]},
+                    {"kind": "table", "name": "CUSTOMER", "domain": "customer", "citations": []}], "hotspots": []})
+    ctx = SimpleNamespace(domain="loan", operation="create", settings={"codebrain_provider": "http"},
+                          stage="dependency_analysis", stage_def=SimpleNamespace(code=None), legacy=None,
+                          monolith_sha=None, base_sha=None, code_dir=".", run_id="r", log=lambda m: None)
+    text = code_facts_brief(ctx)
+    assert "### Other domains this feature's code reaches (whose code it is, as the domains own it)" in text
+    assert "- customer: 1 file(s) of its code on the feature's path; tables `CUSTOMER`" in text
+    assert "- fraud: 1 of its classes call the feature's code" in text
+    assert "- no domain owns 1 file(s) on the path" in text
+    assert "- `src/CustCheck.java` (monolith, customer): in the feature's code" in text
+    assert "- `Fraud.scan` (caller, fraud)" in text
+
+
+def test_the_allocation_is_checked_against_whose_code_it_cites(client, graph, tmp_path):
+    from app.agents.ownership_check import allocation_problems
+    (tmp_path / "functional-allocation.yaml").write_text("""feature: approve
+domain: loan
+functionalities:
+  - id: F1
+    name: Approve the loan
+    placement: domain
+    reason: Writes LOAN
+    code_refs: ["src/Common.java:9"]
+  - id: F2
+    name: Check the customer
+    placement: domain
+    reason: Reads the status
+    code_refs: ["src/Common.java:30"]
+  - id: F3
+    name: Ask the customer domain
+    placement: domain-call
+    calls: [customer]
+    reason: Needs its answer
+    code_refs: ["src/Common.java:30"]
+  - id: F4
+    name: Kept on purpose
+    placement: domain
+    reason: The customer domain's helper is only a formatter; it is copied into loan
+    code_refs: ["src/Common.java:30"]
+""")
+    Stub.answers[("POST", "/v1/owners")] = (200, {**OK, "owners": {
+        "src/Common.java:9": {"domain": "loan", "code": "Common.approve", "found": True},
+        "src/Common.java:30": {"domain": "customer", "code": "Common.custCheck", "found": True}}})
+    ctx = SimpleNamespace(domain="loan", settings={"codebrain_provider": "http"}, output_dir=tmp_path)
+    problems = allocation_problems(ctx)
+    assert len(problems) == 1 and problems[0].startswith("functional-allocation.yaml: F2 cites code the code graph "
+                                                         "says customer owns (src/Common.java:30), but its placement "
+                                                         "is domain.")
+    assert "or say in its reason, naming customer, why it stays in loan" in problems[0]
+    assert allocation_problems(SimpleNamespace(**{**vars(ctx), "settings": {}})) == []  # no graph: nothing asked
+    Stub.answers[("POST", "/v1/owners")] = (404, {"detail": "no such route"})  # a graph without it
+    assert allocation_problems(ctx) == []

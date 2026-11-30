@@ -233,7 +233,8 @@ def domain_map(project: str) -> dict:
     what crosses between them: calls from one domain's code into another's, and tables several use."""
     with session() as s:
         anchors = list(s.execute(select(Anchor).where(Anchor.project == project, Anchor.feature.is_(None),
-                                                      Anchor.kind.in_(("package", "module_package")))).scalars())
+                                                      Anchor.kind.in_(("package", "class", "method",
+                                                                       "module_package")))).scalars())
         if not anchors:
             return _result(False, "No domains are registered: connect the project's domains first", domains=[],
                            links=[], tables=[])
@@ -252,13 +253,7 @@ def domain_map(project: str) -> dict:
             code_nodes = g.nodes(Node.kind.in_(("class", "interface", "enum", "method", "endpoint")))
             g.prefetch(code_nodes)
             for n in code_nodes:
-                module = g.module_of(n)
-                if module is not None:
-                    domain = module[0]
-                else:
-                    package = g.package(n)
-                    domain = next((d for p, d, k in prefixes if k == "package" and package
-                                   and (package == p or package.startswith(p + "."))), None)
+                domain = g.domain_of(n)  # module, then the owned method, class, longest package
                 if domain is None:
                     continue
                 domain_of[n.id] = domain

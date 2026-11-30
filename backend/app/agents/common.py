@@ -530,6 +530,9 @@ def verify(ctx: AgentContext, written: set[str] | None = None) -> list[str]:
         problems += contracts_store.allocation_decision_problems(ctx.output_dir)
     elif contracts_store.DECISIONS_FILE in outputs:  # another design step (Standard): at least its event handlers do
         problems += contracts_store.event_handler_decision_problems(ctx.output_dir)
+    if contracts_store.FUNCTIONAL_ALLOCATION_FILE in outputs:  # with a code graph: whose code each one cites
+        from app.agents import ownership_check
+        problems += ownership_check.allocation_problems(ctx)
     if contracts_store.LINKED_CONTRACTS_FILE in outputs:  # every workflow: a domain not migrated yet is reached
         problems += contracts_store.entry_point_problems(ctx.output_dir)  # through its entry point (legacy_modules)
     problems += discovery_store.validate_outputs(ctx.output_dir)

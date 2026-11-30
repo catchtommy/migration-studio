@@ -5,7 +5,7 @@ the workflow (contracts/codebrain/v1/openapi.yaml is the same contract over HTTP
 
 from typing import Protocol, runtime_checkable
 
-from app.codebrain.models import (AnchorReport, BrainStatus, CodeMap, CoverageResult, DriftResult, EntryPoints, DomainAnchor, DomainMapResult, GraphDiff, GraphView,
+from app.codebrain.models import (AnchorReport, BrainStatus, ClusterMembers, CodeMap, CodeOwners, CoverageResult, DriftResult, EntryPoints, DomainAnchor, DomainMapResult, GraphDiff, GraphView,
                                   RepoRegistration, RepoReport, ResolveResult, SourceResult, FeatureAnchor, FeaturePack, FeatureRef,
                                   FileRef, ImpactResult, ModuleState, ModuleStateResult, ParityResult, ReuseResult,
                                   SyncTicket, TaskPack)
@@ -60,6 +60,14 @@ class CodeBrain(Protocol):
                      sha: str | None = None, clusters: list[str] | None = None) -> EntryPoints:
         """A domain's entry points with what each reaches (v1.4; optional): those of the code map's `clusters` at
         `sha` (v1.6), and those whose handlers are in `packages` or `files`."""
+        ...
+
+    def cluster_members(self, project: str, clusters: list[str], sha: str | None = None) -> ClusterMembers:
+        """The classes and methods of code map clusters at `sha` (contract v1.7; optional)."""
+        ...
+
+    def owners(self, project: str, refs: list[str], sha: str | None = None) -> CodeOwners:
+        """The domain owning the code at each "path" or "path:line" (contract v1.7; optional)."""
         ...
 
     def drift(self, project: str, sha: str | None = None) -> DriftResult:

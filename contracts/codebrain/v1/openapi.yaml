@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Migration Studio Code Brain contract
-  version: 1.6.0-draft
+  version: 1.7.0-draft
   description: |
     The contract between Migration Studio and any Code Brain (code graph service): our own local one or a
     third party's. The Studio reaches a Code Brain only through this contract (backend/app/codebrain/port.py
@@ -134,6 +134,66 @@ paths:
         - {name: sha, in: query, required: false, schema: {type: string}}
       responses:
         '200': {description: Code map, content: {application/json: {schema: {$ref: '#/components/schemas/CodeMap'}}}}
+  /v1/discovery/cluster-members:
+    post:
+      summary: The classes and methods of code map clusters at a commit (since 1.7, optional)
+      description: |
+        Whole classes, and "Class#method" for classes clustered method by method (split between domains). The
+        Studio turns the clusters a bounded context was made of into what its domain owns, by name, so ownership
+        outlasts the commit whose cluster ids it came from. `available` false when that commit isn't indexed.
+      operationId: clusterMembers
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [project, clusters]
+              properties:
+                project: {type: string}
+                clusters: {type: array, items: {type: string}}
+                sha: {type: string, nullable: true}
+      responses:
+        '200':
+          description: Members
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/BrainResult'
+                  - type: object
+                    properties:
+                      members: {type: object, additionalProperties: {type: object, properties: {classes: {type: array, items: {type: string}}, methods: {type: array, items: {type: string}}}}}
+  /v1/owners:
+    post:
+      summary: The domain owning the code at each "path" or "path:line" (since 1.7, optional)
+      description: |
+        The method around the line, else the file's class; owner by the graph's rule: a domain module, an owned
+        method, an owned class, then the longest owned package. How the Studio checks a functional allocation's
+        code references against whose code they are.
+      operationId: owners
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [project, refs]
+              properties:
+                project: {type: string}
+                refs: {type: array, items: {type: string}}
+                sha: {type: string, nullable: true}
+      responses:
+        '200':
+          description: Owners
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/BrainResult'
+                  - type: object
+                    properties:
+                      owners: {type: object, additionalProperties: {type: object, properties: {domain: {type: string, nullable: true}, code: {type: string, nullable: true}, found: {type: boolean}}}}
   /v1/discovery/drift:
     get:
       summary: Where the monolith's code no longer fits the registered domains and features (since 1.5, optional)
@@ -369,7 +429,7 @@ components:
         summary: {type: string}
         confidence: {type: string, enum: [high, low]}
         lifecycle: {type: string, enum: [legacy, module, service, deprecated], nullable: true}
-        domain: {type: string, nullable: true, description: 'The domain migrated code belongs to (a module, a service); null for legacy code. Optional (since 1.2)'}
+        domain: {type: string, nullable: true, description: 'The domain that owns the code: a service''s or a domain module''s; legacy code by the registered ownership (method, class, then longest package; a table''s owner, since 1.7); null when no domain owns it. Optional (since 1.2)'}
         citations: {type: array, items: {$ref: '#/components/schemas/Citation'}}
     FileRef:
       type: object
@@ -567,6 +627,14 @@ components:
           description: |
             The folders of the domain's modules in the monolith (e.g. loan-domain). When given they decide, not the
             packages: the legacy code may be in a package of the module's name.
+        owned_classes:
+          type: array
+          items: {type: string}
+          description: 'Classes the domain owns, found from the code map clusters it was made of; before packages (since 1.7, optional)'
+        owned_methods:
+          type: array
+          items: {type: string}
+          description: '"Class#method" of classes split between domains; before classes (since 1.7, optional)'
     FeatureAnchor:
       type: object
       required: [feature]

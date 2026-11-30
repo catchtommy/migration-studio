@@ -137,8 +137,8 @@ def _code_map(g) -> dict:
     users: dict[str, set[str]] = defaultdict(set)
     uses: dict[str, set[str]] = defaultdict(set)
     for (a, b) in links:
-        users[b].add(a)
-        uses[a].add(b)
+        users[b].add(class_of(a))  # by class: 14 methods of one god class are one user, not 14
+        uses[a].add(b)  # by unit: a facade calling both halves of a split class glues them
     entry_classes = {class_of(u) for u in entries}
     shared = {u for u, who in users.items() if len(who) >= limit and class_of(u) not in entry_classes}
     hubs = {u for u, what in uses.items() if len(what) >= limit and u not in shared and not entries.get(u)}
@@ -386,7 +386,7 @@ def drift(project: str, sha: str | None = None) -> dict:
             return _result(False, "The monolith isn't indexed yet", **_EMPTY)
         anchors = sorted((a.kind, a.domain or "", a.feature or "", a.value)
                          for a in s.execute(select(Anchor).where(Anchor.project == project)).scalars())
-        if not any(k in ("package", "table", "module_package", "module_path") for k, *_ in anchors):
+        if not any(k in ("package", "table", "class", "method", "module_package", "module_path") for k, *_ in anchors):
             return _result(False, "No domains are registered with the code graph yet: drift is measured against "
                                   "the approved domains", **_EMPTY)
         g = graphs[0]
@@ -401,43 +401,34 @@ _EMPTY = {"unowned_packages": [], "unowned_tables": [], "broken_entry_points": [
 
 
 def _measure(g, anchors: list[tuple[str, str, str, str]]) -> dict:
-    packages = sorted(((v, d) for k, d, _, v in anchors if k in ("package", "module_package")), key=lambda x: -len(x[0]))
     owned_tables = {v.upper(): d for k, d, _, v in anchors if k == "table"}
+    split_owned = {v.split("#", 1)[0] for k, _, _, v in anchors if k == "method"}  # classes owned method by method
 
     types = [n for n in g.nodes(Node.kind.in_(TYPES))
              if not (n.attrs or {}).get("generated") or not n.name.endswith(("Example", "Criteria"))]
     g.prefetch(types)
-
-    def domain_of(n) -> str | None:
-        module = g.module_of(n)
-        if module is not None:
-            return module[0]
-        package = g.package(n) or ""
-        return next((d for p, d in packages if package == p or package.startswith(p + ".")), None)
-
-    owner = {t.fqn: domain_of(t) for t in types}
+    owner = {t.fqn: g.domain_of(t) for t in types}  # the graph's own rule: module, class, package
     by_package: dict[str, list[str]] = defaultdict(list)
     for t in types:
-        if owner[t.fqn] is None:
+        if owner[t.fqn] is None and t.fqn not in split_owned:
             by_package[(t.attrs or {}).get("package") or ""].append(t.fqn)
     unowned_packages = [{"key": f"package:{p}", "package": p, "classes": len(cs)}
                         for p, cs in sorted(by_package.items()) if p]
 
-    # who writes each table: the classes whose methods run SQL that writes it
-    methods = g.nodes(Node.kind == "method")
-    method_class = {m.id: (m.attrs or {}).get("class") for m in methods}
-    runs = g.edges(list(method_class), ("executes",))
-    sql_class: dict[int, set[str]] = defaultdict(set)
+    # who writes each table: the domain of each method running SQL that writes it (a split class's by method)
+    methods = {m.id: m for m in g.nodes(Node.kind == "method")}
+    g.prefetch(list(methods.values()))
+    runs = g.edges(list(methods), ("executes",))
+    sql_domains: dict[int, set[str | None]] = defaultdict(set)
     for e in runs:
-        if method_class.get(e.src):
-            sql_class[e.dst].add(method_class[e.src])
-    writes = g.edges(list(sql_class), ("writes",))
+        sql_domains[e.dst].add(g.domain_of(methods[e.src]))
+    writes = g.edges(list(sql_domains), ("writes",))
     tables = g.by_id({e.dst for e in writes})
     writers: dict[str, set[str | None]] = defaultdict(set)
     for e in writes:
         table = tables.get(e.dst)
         if table is not None:
-            writers[table.fqn] |= {owner.get(c) for c in sql_class[e.src]}
+            writers[table.fqn] |= sql_domains[e.src]
     unowned_tables = [{"key": f"table:{t}", "table": t, "written_by": sorted(d for d in ds if d)}
                       for t, ds in sorted(writers.items()) if t.upper() not in owned_tables]
     foreign = [{"key": f"foreign:{t}:{d}", "table": t, "owner": owned_tables[t.upper()], "written_by": d}
@@ -477,7 +468,7 @@ def _measure(g, anchors: list[tuple[str, str, str, str]]) -> dict:
         if eid in covered:
             continue
         cls = (h.attrs or {}).get("class", "")
-        domain = owner.get(cls)
+        domain = g.domain_of(h)
         if domain is None:
             continue  # unowned code: listed with its package above
         n = entry_nodes[eid]
@@ -530,3 +521,61 @@ def report_text(r: dict) -> str:
         f"  tables several clusters write: {r['contested_tables']}",
     ]
     return "\n".join(lines)
+
+
+# --- what each domain owns, by the clusters it was found from --------------------------------------------------------
+
+def cluster_members(project: str, clusters: list[str], sha: str | None = None) -> dict:
+    """The code of the code map's `clusters` at commit `sha`: whole classes, and the methods of classes clustered
+    method by method (god classes), as "Class#method". Names, not ids: they stay meaningful after later commits."""
+    with session() as s:
+        graphs, note = _graphs(s, project, "monolith", sha)
+        if not graphs:
+            return _result(False, "The monolith isn't indexed yet", members={})
+        g = graphs[0]
+        if sha and g.snap.sha != sha:
+            return _result(False, f"{sha[:10]} isn't indexed any more: its cluster ids can't be read", members={})
+        key = (project, g.repo.repo_id, g.snap.sha, str(g.snap.finished_at))
+        if key not in _maps:
+            _maps[key] = _code_map(g)
+        members = _maps[key].get("_members") or {}
+        out = {}
+        for c in clusters:
+            units = (members.get(c) or {}).get("units") or []
+            out[c] = {"classes": sorted(u for u in units if "#" not in u),
+                      "methods": sorted(u for u in units if "#" in u)}
+        missing = [c for c in clusters if c not in members]
+        return _result(True, f"No cluster {', '.join(missing)} at {g.snap.sha[:10]}" if missing else note,
+                       g.snap.sha, members=out)
+
+
+def owners(project: str, refs: list[str], sha: str | None = None) -> dict:
+    """The domain that owns the code at each reference ("path" or "path:line": the method around that line, else
+    the file's class), by the graph's rule (module, method, class, package). None where no domain owns it or the
+    reference matches no code."""
+    with session() as s:
+        graphs, note = _graphs(s, project, "monolith", sha)
+        if not graphs:
+            return _result(False, "The monolith isn't indexed yet", owners={})
+        g = graphs[0]
+        from codebrain.db import Manifest
+
+        out: dict[str, dict] = {}
+        for ref in refs[:500]:
+            path, _, line = ref.strip().partition(":")
+            path = path.lstrip("/")
+            blob = s.execute(select(Manifest.blob_sha).where(Manifest.snapshot_id == g.snap.id,
+                                                             Manifest.path == path)).scalar()
+            if blob is None:
+                out[ref] = {"domain": None, "code": None, "found": False}
+                continue
+            nodes = list(s.execute(select(Node).where(Node.blob_sha == blob,
+                                                      Node.kind.in_(("method", *TYPES)))).scalars())
+            at = int(line) if line.strip().isdigit() else None
+            around = [n for n in nodes if at is not None and n.kind == "method" and n.start_line and n.end_line
+                      and n.start_line <= at <= n.end_line]
+            node = min(around, key=lambda n: n.end_line - n.start_line) if around else next(
+                (n for n in nodes if n.kind in TYPES), None)
+            out[ref] = {"domain": g.domain_of(node) if node is not None else None,
+                        "code": node.name if node is not None else None, "found": node is not None}
+        return _result(True, note, g.snap.sha, owners=out)
