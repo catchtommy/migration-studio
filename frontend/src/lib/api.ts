@@ -317,7 +317,7 @@ export interface RunDetail extends Run {
   approvals: Approval[];
   pending_gate: { gate: string; reviews: string[]; checklist?: ChecklistItem[] } | null;
   pending_branches: PendingBranches | null; // awaiting_branches: confirm before a step changes code
-  pending_commit: { stage: string; stage_title: string; repository: { key: string; name: string; url: string } } | null; // awaiting_commit right after a step
+  pending_commit: { stage: string; stage_title: string; repository: { key: string; name: string; url: string }; warnings?: string[] } | null; // awaiting_commit right after a step
   pending_rerun: { gate: string; target_stage: string; comments: string | null; scope?: RerunScope } | null; // rejection held for amendments
   base_sha: string | null; // the monolith commit the run started from
   monolith_behind: number | null; // commits the base branch has gained since (as last fetched), docs folder aside
@@ -812,7 +812,47 @@ export type ProjectSettings = Record<string, string | number | boolean | Record<
 
 /** The project's code graph (app/code_graph.py): its provider, each repository's synced commit, and what the last
  * registration of the domains and features said (what matched no code). */
-export type CodeGraphRepo = { repo_id: string; role: string; domain?: string | null; synced_sha: string | null; status: string };
+export type CodeGraphRepo = { repo_id: string; role: string; domain?: string | null; synced_sha: string | null; status: string; message?: string };
+/** The monolith's code clustered into candidate bounded contexts (the code graph's code map). */
+export type CodeCluster = {
+  id: string; hint: string[]; classes: number; cohesion: number | null; entry_points: number; entry_samples: string[];
+  central: { name: string; fqn: string; citations: { path: string; start_line: number }[] }[];
+  packages: { package: string; classes: number; of: number; whole: boolean }[];
+  writes: string[]; writes_total: number; reads: string[]; reads_total: number;
+  depends_on: { cluster: string; calls: number }[];
+};
+export type CodeMap = {
+  available: boolean; message: string; graph_sha: string | null; repo_id: string; classes: number;
+  clusters: CodeCluster[]; shared: { name: string; fqn: string; used_by: number }[]; shared_total: number;
+  leftovers: number; contested_tables: { table: string; clusters: string[] }[];
+  hubs?: { name: string; fqn: string; uses: number }[];
+  god_classes?: { name: string; fqn: string; methods: number; clusters: { cluster: string; methods: number }[] }[];
+  core_tables?: string[];
+  stats?: { largest_share?: number | null; modularity?: number | null; hubs?: number; god_classes?: number; split_classes?: number };
+};
+/** Where the latest synced code no longer fits the approved domains and features (reviewed items aside). */
+export type DriftItem = { key: string };
+export type CodeDrift = {
+  available: boolean; message: string; graph_sha: string | null; open?: number; known?: number;
+  unowned_packages: (DriftItem & { package: string; classes: number })[];
+  unowned_tables: (DriftItem & { table: string; written_by: string[] })[];
+  broken_entry_points: (DriftItem & { domain: string; feature: string; value: string })[];
+  uncovered_entry_points: (DriftItem & { domain: string; name: string; handler: string; handler_class: string; citations: { path: string }[] })[];
+  foreign_writes: (DriftItem & { table: string; owner: string; written_by: string })[];
+};
+/** The code map clusters a domain was found from (at the commit of that code map). */
+export type DomainClusters = {
+  available: boolean; message: string; domain: string; ids: string[]; sha: string | null; current_sha: string | null;
+  stale: boolean; clusters: CodeCluster[]; missing: string[];
+};
+/** Testing the connection to the project's code graph. */
+export type CodeGraphCheck = { url: string; reachable: boolean; token_accepted: boolean | null; contract_version: string | null; milliseconds: number | null; message: string };
+/** How well the graph covers a repository at its synced commit (numbers only). */
+export type CodeGraphCoverage = {
+  available: boolean; message: string; repo_id: string; sha: string | null;
+  metrics: { key: string; label: string; value: string }[];
+  not_read_yet: { what: string; files: number }[];
+};
 export type UnresolvedAnchor = { feature: { domain: string; key: string } | null; domain: string | null; value: string; reason: string };
 /** A fact of the code graph, citing the file and lines (repo, path, lines at a commit) it comes from. */
 export interface GraphFact {
@@ -932,7 +972,7 @@ export interface FeatureTrace {
 export type CodeGraphState = {
   provider: string;
   url: string;
-  status: { available: boolean; message: string; repos: CodeGraphRepo[]; ui_url: string | null } | null;
+  status: { available: boolean; message: string; repos: CodeGraphRepo[]; ui_url: string | null; contract_version?: string | null } | null;
   anchors: {
     report: { registered: number; unresolved: UnresolvedAnchor[]; graph_sha: string | null } | null;
     error: string | null;
@@ -1213,6 +1253,13 @@ export const api = {
   updateProjectSettings: (key: string, values: ProjectSettings) => request<ProjectSettings>(`/projects/${key}/settings`, json("PUT", values)),
   codeGraph: () => request<CodeGraphState>("/code-graph"),
   connectCodeGraph: () => request<CodeGraphState>("/code-graph/connect", { method: "POST" }),
+  checkCodeGraph: () => request<CodeGraphCheck>("/code-graph/check"),
+  graphCodeMap: (sha?: string | null) => request<CodeMap>(`/code-graph/view/code-map${sha ? `?sha=${encodeURIComponent(sha)}` : ""}`),
+  domainClusters: (domain: string) => request<DomainClusters>(`/code-graph/domains/${encodeURIComponent(domain)}/clusters`),
+  codeDrift: () => request<CodeDrift>("/code-graph/drift"),
+  markDriftKnown: (keys: string[], known = true) => request<CodeDrift>("/code-graph/drift/known", json("POST", { keys, known })),
+  syncCodeGraphRepo: (repoId: string) => request<{ accepted: boolean }>(`/code-graph/repos/${encodeURIComponent(repoId)}/sync`, { method: "POST" }),
+  codeGraphCoverage: (repoId: string) => request<CodeGraphCoverage>(`/code-graph/repos/${encodeURIComponent(repoId)}/coverage`),
   graphSearch: (q: string, kinds?: string[]) =>
     request<GraphView>(`/code-graph/view/search?${new URLSearchParams({ q, ...(kinds?.length ? { kinds: kinds.join(",") } : {}) })}`),
   graphNeighbors: (ref: string, direction: "in" | "out" | "both", hops: number, kinds?: string[]) =>

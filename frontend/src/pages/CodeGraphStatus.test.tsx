@@ -57,3 +57,35 @@ test("says when the code graph doesn't answer", async () => {
   renderStatus();
   expect(await screen.findByText(/The code graph didn't answer: HTTP 401/)).toBeInTheDocument();
 });
+
+test("tests the connection and says what it found", async () => {
+  vi.spyOn(api, "codeGraph").mockResolvedValue(state);
+  const check = vi.spyOn(api, "checkCodeGraph").mockResolvedValueOnce({ url: "http://codebrain:8080", reachable: true, token_accepted: true, contract_version: "1.3.0", milliseconds: 12, message: "" })
+    .mockResolvedValueOnce({ url: "http://codebrain:8080", reachable: true, token_accepted: false, contract_version: null, milliseconds: 9, message: "The token wasn't accepted (HTTP 401)" });
+  renderStatus();
+  fireEvent.click(await screen.findByRole("button", { name: "Test connection" }));
+  expect(await screen.findByText("Reachable in 12 ms · token accepted · contract 1.3.0")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Test connection" }));
+  expect(await screen.findByText(/The token wasn't accepted \(HTTP 401\)/)).toBeInTheDocument();
+  expect(check).toHaveBeenCalledTimes(2);
+});
+
+test("syncs a repository now, shows why a sync failed, and its coverage figures", async () => {
+  const failed = { ...state, status: { ...state.status!, repos: [...state.status!.repos, { repo_id: "loan-service", role: "service", domain: "loan", synced_sha: null, status: "failed", message: "Couldn't clone: auth" }] } };
+  vi.spyOn(api, "codeGraph").mockResolvedValue(failed);
+  const sync = vi.spyOn(api, "syncCodeGraphRepo").mockResolvedValue({ accepted: true });
+  const coverage = vi.spyOn(api, "codeGraphCoverage").mockResolvedValue({
+    available: true, message: "", repo_id: "monolith", sha: "3143a43b494db149",
+    metrics: [{ key: "calls", label: "Calls into the application's own code resolved", value: "93.4% of 5120" }],
+    not_read_yet: [{ what: "Tiles definitions", files: 3 }],
+  });
+  renderStatus();
+  expect(await screen.findByText("Couldn't clone: auth")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Coverage of loan-service" })).toBeDisabled(); // nothing indexed yet
+  fireEvent.click(screen.getByRole("button", { name: "Sync loan-service now" }));
+  await waitFor(() => expect(sync).toHaveBeenCalledWith("loan-service"));
+  fireEvent.click(screen.getByRole("button", { name: "Coverage of monolith" }));
+  expect(await screen.findByText("93.4% of 5120")).toBeInTheDocument();
+  expect(screen.getByText("Tiles definitions: 3 file(s)")).toBeInTheDocument();
+  expect(coverage).toHaveBeenCalledWith("monolith");
+});

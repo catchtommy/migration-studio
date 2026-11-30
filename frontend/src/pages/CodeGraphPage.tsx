@@ -2,15 +2,19 @@ import { useQuery } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router-dom";
 import { api } from "../lib/api";
 import { Explorer } from "../components/codegraph/Explorer";
+import { CodeMapView } from "../components/codegraph/CodeMapView";
+import { DriftView } from "../components/codegraph/DriftView";
 import { ChangesView, DomainMapView, FeatureFlow, TraceView } from "../components/codegraph/Views";
 import { CodeGraphStatus } from "./ProjectSettingsPage";
 
 const TABS = [
   { key: "explorer", label: "Explorer" },
+  { key: "codemap", label: "Code map" },
   { key: "flow", label: "Feature flow" },
   { key: "trace", label: "Trace" },
   { key: "map", label: "Domain map" },
   { key: "changes", label: "Changes" },
+  { key: "drift", label: "Drift" },
   { key: "status", label: "Sync status" },
 ] as const;
 type Tab = (typeof TABS)[number]["key"];
@@ -61,10 +65,12 @@ export function CodeGraphPage() {
         ))}
       </nav>
       {tab === "explorer" && <Explorer />}
+      {tab === "codemap" && <CodeMapView />}
       {tab === "flow" && <FeatureFlow />}
       {tab === "trace" && <TraceView />}
       {tab === "map" && <DomainMapView />}
       {tab === "changes" && <ChangesView />}
+      {tab === "drift" && <DriftView />}
       {tab === "status" && <CodeGraphStatus />}
     </div>
   );

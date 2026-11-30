@@ -23,12 +23,12 @@ const file = (path: string, more: Partial<RunChanges["files"][number]> = {}) => 
   path, status: "M", document: false, binary: false, upstream_changed: false, conflict: null, additions: 1, deletions: 0, ...more,
 });
 
-function show() {
+function show(shown: RunDetail = run) {
   vi.spyOn(api, "accountGit").mockResolvedValue({ name: "Ada", email: "ada@example.com", credentials: [] } as never);
   return render(
     <MemoryRouter>
       <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-        <CommitReview run={run} />
+        <CommitReview run={shown} />
       </QueryClientProvider>
     </MemoryRouter>,
   );
@@ -77,4 +77,13 @@ test("when everything is in git already there is nothing to commit", async () =>
   show();
   expect(await screen.findByText(/Nothing new to commit here/)).toBeInTheDocument();
   await waitFor(() => expect(screen.getByText(/3 other files are already in git/)).toBeInTheDocument());
+});
+
+test("a step that changed a deprecated module is pointed out at the review, which still commits", async () => {
+  vi.spyOn(api, "runRepositories").mockResolvedValue([monolith]);
+  vi.spyOn(api, "runChanges").mockResolvedValue(changes([file("loan-domain/LoanApi.java")]));
+  const warning = "1 file(s) changed in the loan domain's deprecated module (all its traffic is on its service: code to delete, not to change): loan-domain/LoanApi.java.";
+  show({ ...run, pending_commit: { stage: "modular_monolith", stage_title: "Module in monolith", repository: { key: "monolith", name: "Monolith", url: monolith.url }, warnings: [warning] } });
+  expect(await screen.findByRole("alert")).toHaveTextContent("changed in the loan domain's deprecated module");
+  expect(await screen.findByRole("checkbox", { name: "Commit loan-domain/LoanApi.java" })).toBeChecked();
 });

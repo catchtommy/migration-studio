@@ -556,6 +556,19 @@ GitHub's documentation: [Authenticating Copilot CLI](https://docs.github.com/en/
 Before any domain feature is migrated, map the monolith. Both steps are workflow runs with an approval gate, started
 from the **Discovery** panel on the Domains page.
 
+**With a code graph, index the monolith first.** Set the code graph (Project settings → Code graph) and the monolith
+repository: the Studio clones its mirror, then registers the monolith with the graph, which clones it from that mirror
+(no git access of its own on a shared disk) and indexes it; Code graph → Sync status shows it cloning, syncing, then
+synced. A discovery run started before that waits for it (up to 30 minutes, then goes on without the graph). The
+agents then start from what the code itself says rather than surveying it file by file: the bounded contexts agent
+gets the monolith's code clustered by how it hangs together (classes that call, inject or create one another and the
+tables their SQL writes), each cluster with its central classes, packages, entry points, tables and calls into the
+others, the code shared by all and the tables several clusters write; before its result goes to the gate, every
+table the code writes and every Java package must be owned by a context or named in `bounded-contexts.md` as shared
+or out of scope. The domain features agent gets the domain's entry points (URLs, scheduled jobs, message listeners),
+each with the tables it writes and reads and the code outside the domain it reaches. The same clusters are on the
+Code graph page's **Code map** tab, for the reviewer at the gate. Without a graph, discovery works as before.
+
 1. **Find the bounded contexts** (workflow *Discover bounded contexts*, one run for the whole monolith). The
    *Bounded contexts* agent writes `bounded-contexts.md` and `bounded-contexts.yaml`: each context's key, name,
    description, owned packages and tables, entry points and dependencies. On a large codebase, use *Where to look &
@@ -600,6 +613,9 @@ With a code graph connected (Project settings → Code graph, `services/codebrai
 `contracts/codebrain/v1`), the agents get cited code facts instead of searching the code hop by hop, and the
 **Code graph** page shows the indexed code:
 
+- **Code map**: the monolith's code clustered into candidate bounded contexts, with the evidence for each (central
+  classes, packages, entry points, tables written and read, calls into other clusters), the code shared by all and
+  the tables several clusters write: what discovery starts from.
 - **Explorer**: search any class, method, URL, SQL statement or table; walk forward (what it calls, the SQL, the
   tables) or back (callers, the URLs and pages that reach it), one or several hops at a time, filtered by edge kind;
   see a node's source and where it stands (legacy, domain module, service, deprecated); find the shortest path between
@@ -612,8 +628,23 @@ With a code graph connected (Project settings → Code graph, `services/codebrai
 - **Domain map**: how much of each domain's code is still legacy, carved into its module, or in its service; the calls
   between domains and the tables they share.
 - **Changes**: files and types added, changed and removed between two indexed commits (what carving out a module moved).
-- **Sync status**: each repository's synced commit (and the domain a service serves) and the domains' anchors. The
-  Studio registers each domain's service repositories with the graph itself, from the domains' Agent inputs.
+- **Drift**: where the latest synced code no longer fits the approved domains and features: feature entry points that
+  match no code (renamed or removed), entry points in a domain's code no feature covers, written tables and packages no
+  domain owns, tables one domain owns that another's code writes. Each item links to where it is fixed (the feature, the
+  domain's features or boundary); those who manage domains mark the rest as known (shared code, out of scope), so after a
+  merge only what it brought shows. Sync status says how many are open. Nothing is changed by itself.
+- **Sync status**: where the graph stands, and (for those who manage domains) running it without a command line:
+  **Test connection** (reachable, token accepted, the contract version it answers); each repository's synced commit,
+  its state (cloning, syncing, synced, or failed with the reason) and the domain a service serves, with **Sync now**
+  (the Studio fetches its mirror first, then the graph indexes the default branch) and **Coverage** (numbers only:
+  calls, URLs and SQL resolved, files not parsed, kinds of code it doesn't read yet); and the domains' anchors with
+  **Register domains and features now**, which also registers the monolith (the project's repository, under the id it
+  already has in the graph, else `monolith`) and each domain's service repositories (from its Agent inputs). With the
+  Code Brain on the same disk it clones them from the Studio's mirrors, needing no git access of its own.
+
+Connecting a project: start the Code Brain (`services/codebrain/README.md`), set Project settings → Code graph (HTTP,
+its URL and token), then on Code graph → Sync status **Register domains and features now**, wait for the monolith to
+be synced, and review what matched no code and the coverage. The CI steps in `ci/` keep it current after each merge.
 
 A domain's page has a **Module & service** tab: its module's endpoints paired with its service's (what the parity tests
 compare and the canary switch routes between), and **Deprecate the module** once all its traffic is on the service.

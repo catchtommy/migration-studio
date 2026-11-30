@@ -600,6 +600,11 @@ export function CommitReview({ run }: { run: RunDetail }) {
             <>The workflow has finished. {changed.length > 1 ? `Review and commit each repository with changes.` : "Review the changes and commit them."}</>
           )}
         </p>
+        {afterStep?.warnings?.map((w) => (
+          <p key={w} role="alert" className="rounded-md border border-warn/40 bg-warn/5 px-3 py-2 text-sm text-warn">
+            {w}
+          </p>
+        ))}
         {error && <p className="text-sm text-bad">{(error as Error).message}</p>}
         {!repos && !error && preparing(failureReason) && <p className="text-sm text-subtle">{(failureReason as Error).message}</p>}
       </div>

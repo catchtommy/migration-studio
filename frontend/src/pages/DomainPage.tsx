@@ -12,6 +12,7 @@ import { EMPTY_INPUTS, InputsEditor } from "../components/InputsEditor";
 import { StatusBadge } from "../components/StatusBadge";
 import { DomainAvatar } from "../components/DomainAvatar";
 import { ModuleParity } from "../components/ModuleParity";
+import { DomainClusters } from "../components/codegraph/DomainClusters";
 import { DomainFeatures } from "./DomainFeatures";
 import { Guarded } from "../components/Guarded";
 
@@ -102,6 +103,9 @@ function Boundary({ domain }: { domain: Domain }) {
           {save.error && <span className="text-sm text-bad">{(save.error as Error).message}</span>}
         </div>
       </form>
+      <div className="mt-4">
+        <DomainClusters domain={domain.key} />
+      </div>
     </Guarded>
   );
 }
