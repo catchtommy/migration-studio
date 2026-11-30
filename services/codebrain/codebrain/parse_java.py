@@ -15,6 +15,11 @@ _parser = Parser(JAVA)
 
 TYPE_DECLS = {"class_declaration": "class", "interface_declaration": "interface", "enum_declaration": "enum",
               "record_declaration": "class", "annotation_type_declaration": "interface"}
+# Annotations that make a method an entry point a scheduler or a broker calls: what triggers it
+TRIGGERS = {"Scheduled": "scheduled", "Schedules": "scheduled", "JmsListener": "message", "KafkaListener": "message",
+            "RabbitListener": "message", "StreamListener": "message", "SqsListener": "message",
+            "EventListener": "event", "TransactionalEventListener": "event"}
+QUARTZ = {"Job", "QuartzJobBean", "StatefulJob", "InterruptableJob"}  # a Quartz job's execute(...) is an entry point
 MAPPINGS = {"RequestMapping": None, "GetMapping": "GET", "PostMapping": "POST", "PutMapping": "PUT",
             "DeleteMapping": "DELETE", "PatchMapping": "PATCH"}
 INJECT = {"Autowired", "Resource", "Inject"}
@@ -158,6 +163,7 @@ class _JavaFile:
         self.path = path
         self.generated = any(marker in content for marker in GENERATED)  # code a generator wrote (MyBatis, Abator)
         self.web: set[str] = set()  # controller / action classes
+        self.supers: dict[str, set[str]] = {}  # class -> the simple names of what it extends and implements
         self.constants: dict[str, str] = {}  # string fields with a constant value: view names, SQL, statement ids
         self.elements: dict[str, str] = {}  # collection variables and fields -> their element type
         self.out = ParsedFile()
@@ -217,6 +223,7 @@ class _JavaFile:
             {"package": self.package, "imports": self.imports, "fields": fields,
              "annotations": [_text(a.child_by_field_name("name")) for a in annotations], "path": self.path,
              "generated": self.generated}))
+        self.supers[fqn] = {s.rsplit(".", 1)[-1].split("<", 1)[0] for s in [*extends, *implements]}
         names = {_text(a.child_by_field_name("name")).split(".")[-1] for a in annotations}
         if names & {"Controller", "RestController"} or name.endswith(("Controller", "Action")):
             self.web.add(fqn)  # its methods' returned view names are pages
@@ -286,6 +293,18 @@ class _JavaFile:
                                                        {"verb": verb, "path": url, "handler": f"{short}.{name}"}))
                     self.out.refs.append(ParsedRef(endpoint, "routes_to", f"{cls}#{name}/{arity}",
                                                    a.start_point[0] + 1, {"local": node}))
+        # Code nothing calls but a scheduler or a message broker: entry points, like URLs
+        triggers = [(a, TRIGGERS[n]) for a in _annotations(modifiers)
+                    if (n := _text(a.child_by_field_name("name")).split(".")[-1]) in TRIGGERS]
+        if not triggers and name in ("execute", "executeInternal") and self.supers.get(cls, set()) & QUARTZ:
+            triggers = [(decl, "scheduled")]
+        for a, trigger in triggers:
+            label = _text(a.child_by_field_name("name")).split(".")[-1] if a is not decl else "Quartz"
+            job = self.out.add(ParsedNode("job", f"@{label} {short}.{name}", f"{short}.{name}",
+                                          a.start_point[0] + 1, a.end_point[0] + 1,
+                                          {"trigger": trigger, "annotation": label, "handler": f"{short}.{name}"}))
+            self.out.refs.append(ParsedRef(job, "routes_to", f"{cls}#{name}/{arity}", a.start_point[0] + 1,
+                                           {"local": node}))
         body = decl.child_by_field_name("body")
         if body is not None:
             self._calls(body, node, locals_, fields, web, f"{short}.{name}")

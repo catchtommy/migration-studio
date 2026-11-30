@@ -11,6 +11,8 @@ from sqlalchemy.orm import Session
 from codebrain import indexer
 from codebrain.db import Anchor, DomainState, Edge, Manifest, Node, Repo, Snapshot, session
 
+CONTRACT_VERSION = "1.6.0"  # contracts/codebrain/v1/openapi.yaml, as this Code Brain answers it
+
 PROVIDER = "local"
 FORWARD = ("routes_to", "calls", "executes", "reads", "writes", "renders")
 FROM_A_PAGE = ("links_to", "includes")  # followed from a page the feature starts at, not from pages it reaches
@@ -112,6 +114,14 @@ class _Graph:
             if package and (package == value or package.startswith(value + ".")):
                 return domain, deprecated
         return None
+
+    def domain_of(self, node: Node) -> str | None:
+        """The domain migrated code belongs to: a module's in the monolith, or the one a service repository serves.
+        None for legacy code."""
+        if self.repo.role == "service":
+            return self.repo.domain
+        module = self.module_of(node)
+        return module[0] if module else None
 
     def lifecycle(self, node: Node) -> str:
         """legacy (the monolith's own code), module (a domain module carved out in the monolith, the canary),
@@ -238,7 +248,7 @@ def _slice(g: _Graph, starts: list[Node]) -> tuple[dict[int, Node], dict[int, in
 
 def _fact(g: _Graph, n: Node, confidence: str = "high", summary: str = "", kind: str | None = None) -> dict:
     return {"kind": kind or n.kind, "name": n.name if n.kind != "endpoint" else n.fqn, "summary": summary,
-            "confidence": confidence, "lifecycle": g.lifecycle(n),
+            "confidence": confidence, "lifecycle": g.lifecycle(n), "domain": g.domain_of(n),
             "citations": g.citation(n)}
 
 
@@ -349,6 +359,7 @@ def impact(project: str, feature: dict | None = None, files: list[dict] | None =
             code = {nid for nid, n in nodes.items() if n.kind != "table"}
             inside_total += len(code)
             reasons: dict[str, str] = {}
+            where: dict[str, dict] = {}  # path -> its lifecycle and domain (a deprecated module's isn't reserved)
             for nid in code:
                 path = g.path(nodes[nid].blob_sha)
                 if path and path not in reasons:
@@ -356,6 +367,7 @@ def impact(project: str, feature: dict | None = None, files: list[dict] | None =
                     reasons[path] = {"module": "in the feature's code (its domain module)",
                                      "deprecated": "in a deprecated module: to delete, not to change"}.get(
                         state, "in the feature's code")
+                    where[path] = {"lifecycle": state, "domain": g.domain_of(nodes[nid])}
             incoming = [e for e in g.edges(code, CALLED_BY, reverse=True) if e.src not in nodes]
             sources = g.by_id({e.src for e in incoming})
             g.prefetch(sources.values())
@@ -372,7 +384,7 @@ def impact(project: str, feature: dict | None = None, files: list[dict] | None =
                                      "reason": f"shared: used by {len(users_of[path])} classes outside the feature "
                                                "(not one of its files to reserve)"})
                 else:
-                    out_files.append({"repo": g.repo.repo_id, "path": path, "reason": reasons[path]})
+                    out_files.append({"repo": g.repo.repo_id, "path": path, "reason": reasons[path], **where[path]})
             outside_total += len({e.src for e in incoming})
             fan_in: dict[int, set] = defaultdict(set)  # slice node -> classes outside the feature that use it
             class_fan_in: dict[str, set] = defaultdict(set)  # the same per class (overloads together)
@@ -394,8 +406,17 @@ def impact(project: str, feature: dict | None = None, files: list[dict] | None =
             for src_id, how in list(reaches.items())[:MAX_CALLERS]:
                 summary = "; ".join(f"{kind} {', '.join(sorted(set(names)))}" for kind, names in how.items())
                 callers.append(_fact(g, sources[src_id], sure[src_id], summary, kind="caller"))
-            for path in sorted({g.path(sources[e.src].blob_sha) for e in own} - {None}):
-                out_files.append({"repo": g.repo.repo_id, "path": path, "reason": "calls the feature's code"})
+            calling = {}
+            for e in own:
+                path = g.path(sources[e.src].blob_sha)
+                if path and path not in calling:
+                    calling[path] = sources[e.src]
+            for path in sorted(calling):
+                state = g.lifecycle(calling[path])
+                out_files.append({"repo": g.repo.repo_id, "path": path, "lifecycle": state,
+                                  "domain": g.domain_of(calling[path]),
+                                  "reason": "in a deprecated module: to delete, not to reroute"
+                                  if state == "deprecated" else "calls the feature's code"})
             for nid, who in sorted(fan_in.items(), key=lambda kv: -len(kv[1]))[:15]:
                 if len(who) >= SHARED_BY and not _incidental(nodes[nid], False):
                     hotspots.append({"repo": g.repo.repo_id, "path": g.path(nodes[nid].blob_sha) or nodes[nid].name,
@@ -685,7 +706,9 @@ def register_repos(project: str, repos: list[dict]) -> dict:
 def status(project: str) -> dict:
     with session() as s:
         repos = [{"repo_id": r.repo_id, "role": r.role, "domain": r.domain, "synced_sha": r.synced_sha,
-                  "status": r.sync_status}
+                  "status": r.sync_status, "message": (r.sync_error or "") if r.sync_status == "failed" else ""}
                  for r in s.execute(select(Repo).where(Repo.project == project)).scalars()]
+        deprecated = sorted(d.domain for d in s.execute(select(DomainState).where(
+            DomainState.project == project, DomainState.module == "deprecated")).scalars())
     return _result(bool(repos), "" if repos else "No repositories are registered for this project", repos=repos,
-                   ui_url=None)
+                   ui_url=None, deprecated_modules=deprecated, contract_version=CONTRACT_VERSION)

@@ -32,8 +32,10 @@ def _pct(part: int, whole: int) -> str:
     return f"{part / whole:.1%}" if whole else "n/a"
 
 
-def build(project: str, repo_id: str, ref: str, names: bool = False) -> dict:
-    stats = indexer.index(project, repo_id, ref)
+def build(project: str, repo_id: str, ref: str, names: bool = False, index: bool = True) -> dict:
+    """`index` False: `ref` is a commit already indexed, read as it is (nothing fetched, the repository's sync state
+    untouched)."""
+    stats = indexer.index(project, repo_id, ref) if index else {"sha": ref}
     with session() as s:
         repo = s.execute(select(Repo).where(Repo.project == project, Repo.repo_id == repo_id)).scalar()
         snap = s.execute(select(Snapshot).where(Snapshot.repo_pk == repo.id, Snapshot.sha == stats["sha"])).scalar()
@@ -169,3 +171,59 @@ def text(report: dict) -> str:
             else:
                 lines.append(f"  {key.replace('_', ' ')}: {value}")
     return "\n".join(lines)
+
+
+# --- the coverage figures the Studio shows (GET /v1/repos/{repo_id}/coverage) --------------------------------------
+
+_cache: dict[tuple, dict] = {}  # (project, repo, sha, copy) -> figures: a commit's never change
+
+
+def coverage(project: str, repo_id: str) -> dict:
+    """How well the graph covers a repository at its synced commit, as labelled figures (numbers only, no names)."""
+    from codebrain.query import _result
+
+    with session() as s:
+        repo = s.execute(select(Repo).where(Repo.project == project, Repo.repo_id == repo_id)).scalar()
+        sha = repo.synced_sha if repo is not None else None
+        path = repo.path if repo is not None else None
+    if repo is None:
+        return _result(False, f"Unknown repository {repo_id!r}", repo_id=repo_id, sha=None, metrics=[],
+                       not_read_yet=[])
+    if not sha:
+        return _result(False, f"{repo_id} isn't indexed yet", repo_id=repo_id, sha=None, metrics=[], not_read_yet=[])
+    key = (project, repo_id, sha, path)  # the copy too: the same commit re-registered elsewhere is read again
+    if key not in _cache:
+        try:
+            r = build(project, repo_id, sha, index=False)
+        except Exception as e:  # noqa: BLE001 - e.g. the copy it reads is gone: say so, change nothing
+            return _result(False, f"Couldn't work out {repo_id}'s coverage: {str(e).splitlines()[0][:300]}",
+                           repo_id=repo_id, sha=sha, metrics=[], not_read_yet=[])
+        files = r["repository"]
+
+        def of(share: str, total: int) -> str:
+            return f"{share} of {total}" if total else "none in this repository"
+
+        metrics = [
+            ("files", "Files indexed", f"{files['indexed']} of {files['files']}"),
+            ("parse_errors", "Files that couldn't be parsed", str(files["parse_errors"])),
+            ("classes", "Classes", str(r["code"]["classes"])),
+            ("methods", "Methods", str(r["code"]["methods"])),
+            ("calls", "Calls into the application's own code resolved",
+             of(r["calls"]["resolved"], r["calls"]["into_own_code"])),
+            ("ibatis", "iBatis/MyBatis calls resolved to their statement",
+             of(r["ibatis_calls"]["resolved"], r["ibatis_calls"]["by_statement_id"])),
+            ("endpoints", "URLs routed to a handler",
+             of(r["endpoints"]["routed_to_a_handler"], r["endpoints"]["total"])),
+            ("page_links", "Page links resolved to a URL",
+             of(r["page_links"]["resolved_to_an_endpoint"], r["page_links"]["total"])),
+            ("views", "Views returned resolved to a page",
+             of(r["views_returned"]["resolved_to_a_page"], r["views_returned"]["total"])),
+            ("sql_tables", "SQL statements linked to tables",
+             of(r["sql"]["with_tables"], r["sql"]["statements"])),
+            ("sql_run", "SQL statements run by some code", of(r["sql"]["run_by_some_code"], r["sql"]["statements"])),
+            ("tables", "Tables", str(r["sql"]["tables"])),
+            ("low_confidence", "Links resolved by heuristics (low confidence)", r["code"]["low_confidence_edges"]),
+        ]
+        _cache[key] = {"metrics": [{"key": k, "label": label, "value": v} for k, label, v in metrics],
+                       "not_read_yet": [{"what": what, "files": n} for what, n in r["not_read_yet"].items()]}
+    return _result(True, "", sha, repo_id=repo_id, sha=sha, **_cache[key])

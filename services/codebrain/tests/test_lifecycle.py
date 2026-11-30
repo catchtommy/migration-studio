@@ -134,3 +134,44 @@ def test_a_modules_folder_decides_when_its_package_is_also_the_legacy_codes(tmp_
     assert api["lifecycle"] == "module" and api["domain"] == "loan"
     loan = next(d for d in view.domain_map("p")["domains"] if d["key"] == "loan")
     assert loan["classes"] == {"module": 1, "legacy": loan["classes"]["legacy"]} and loan["classes"]["legacy"] >= 5
+
+
+CUSTOMER = {
+    "src/main/java/com/acme/customer/CustomerCloser.java": """package com.acme.customer;
+
+import com.acme.loanmod.LoanModuleService;
+
+public class CustomerCloser {
+    @Autowired
+    private LoanModuleService loans;
+
+    public Object close(String id) { return loans.get(id); }
+}
+""",
+}
+
+
+def test_another_domains_feature_sees_whose_deprecated_module_it_reaches(tmp_path):
+    """A customer feature that still calls the loan module: once that module is deprecated, its facts and impact files
+    say so and whose it is (the Studio then points the run at the loan service and doesn't reserve them)."""
+    mono = tmp_path / "iprompt"
+    mono.mkdir()
+    git(mono, "init", "-q")
+    sha = commit(mono, {**FILES, **MODULE, **CUSTOMER}, "a customer class calls the loan module")
+    indexer.add_repo("p", "monolith", str(mono), "monolith")
+    indexer.index("p", "monolith", sha)
+    query.register_anchors("p", [*DOMAINS, {"key": "customer", "owned_packages": ["com.acme.customer"]}],
+                           [{"feature": {"domain": "customer", "key": "close"}, "entry_points": ["CustomerCloser.close"]}])
+    assert query.status("p")["deprecated_modules"] == []
+    query.set_module_state("p", "loan", "deprecated")
+    assert query.status("p")["deprecated_modules"] == ["loan"]
+
+    facts = {f["name"]: f for f in query.feature_context("p", "customer", "close")["facts"]}
+    assert facts["LoanModuleService.get"]["lifecycle"] == "deprecated"
+    assert facts["LoanModuleService.get"]["domain"] == "loan"
+    assert facts["CustomerCloser.close"]["lifecycle"] == "legacy" and facts["CustomerCloser.close"]["domain"] is None
+    files = {f["path"]: f for f in query.impact("p", feature={"domain": "customer", "key": "close"})["files"]}
+    loan = files[f"{M}/LoanModuleService.java"]
+    assert (loan["lifecycle"], loan["domain"]) == ("deprecated", "loan")
+    own = files["src/main/java/com/acme/customer/CustomerCloser.java"]
+    assert (own["lifecycle"], own["domain"], own["reason"]) == ("legacy", None, "in the feature's code")

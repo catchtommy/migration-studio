@@ -143,6 +143,13 @@ def index(project: str, repo_id: str, ref: str) -> dict:
         return _index(project, repo_id, ref)
 
 
+def _parsed_by_older(s, snapshot_id: int) -> bool:
+    """Whether some file of the commit was parsed by an older parser: syncing it again parses it again (a Code Brain
+    upgraded to read more, such as scheduled jobs, reads the commits it has already indexed)."""
+    return s.execute(select(Manifest.blob_sha).join(Blob, Blob.blob_sha == Manifest.blob_sha).where(
+        Manifest.snapshot_id == snapshot_id, Blob.parser != PARSER_VERSION).limit(1)).first() is not None
+
+
 def _index(project: str, repo_id: str, ref: str) -> dict:
     with session() as s:
         repo = s.execute(select(Repo).where(Repo.project == project, Repo.repo_id == repo_id)).scalar()
@@ -151,7 +158,7 @@ def _index(project: str, repo_id: str, ref: str) -> dict:
         repo_path = Path(repo.path)
         sha = _resolve(s, repo, repo_path, ref)
         snap = s.execute(select(Snapshot).where(Snapshot.repo_pk == repo.id, Snapshot.sha == sha)).scalar()
-        if snap is not None and snap.status == "ready":
+        if snap is not None and snap.status == "ready" and not _parsed_by_older(s, snap.id):
             _advance(repo, repo_path, sha)
             return {"sha": sha, **(snap.stats or {}), "reused": True}
         if snap is None:

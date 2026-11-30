@@ -213,6 +213,38 @@ def register_repos(body: ReposIn) -> dict:
     return query.register_repos(body.project, [r.model_dump() for r in body.repos])
 
 
+@app.get("/v1/repos/{repo_id}/coverage", dependencies=guard)
+def coverage(repo_id: str, project: str) -> dict:
+    from codebrain import report
+    return report.coverage(project, repo_id)
+
+
+class EntryPointsAsk(BaseModel):
+    project: str
+    packages: list[str] = []
+    files: list[str] = []
+    clusters: list[str] = []  # the code map's cluster ids (at `sha`) the domain was made of
+    sha: str | None = None
+
+
+@app.get("/v1/discovery/code-map", dependencies=guard)
+def code_map(project: str, sha: str | None = None) -> dict:
+    from codebrain import discovery
+    return discovery.code_map(project, sha)
+
+
+@app.get("/v1/discovery/drift", dependencies=guard)
+def drift(project: str, sha: str | None = None) -> dict:
+    from codebrain import discovery
+    return discovery.drift(project, sha)
+
+
+@app.post("/v1/discovery/entry-points", dependencies=guard)
+def entry_points(body: EntryPointsAsk) -> dict:
+    from codebrain import discovery
+    return discovery.entry_points(body.project, body.packages, body.files, body.sha, body.clusters)
+
+
 @app.put("/admin/repos", dependencies=guard)
 def add_repo(body: RepoIn) -> dict:
     try:

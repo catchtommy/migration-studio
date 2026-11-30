@@ -61,6 +61,38 @@ two indexed commits), `/v1/domain-map`, `/v1/source` (the lines a node cites) an
 document gives points to: how the Studio turns its approved documents into trace links). A node is named by a ref,
 `<repo_id>:<node id>`; answers stop at 300 nodes.
 
+## Discovery
+
+Before any domain exists, `GET /v1/discovery/code-map` clusters the monolith by how its code hangs together: calls,
+injections and creations, what a class extends or implements (one unit with its interface), and the tables its SQL
+writes and reads, by Louvain community detection (networkx, fixed seed, the graph built in name order: the same commit
+gives the same clusters). It is built for monoliths that aren't packaged or layered by domain:
+
+- **God classes** (`CODEBRAIN_GOD_METHODS`, default 25 real methods or more) are clustered method by method, so one
+  class serving several business areas doesn't glue them together; it is placed where most of its methods go and
+  listed with the clusters its methods went to.
+- **Shared code** (called by `CODEBRAIN_SHARED_SHARE` of all classes, default 5%, at least 8) and **hubs** (calling
+  that many: facades, base actions) are set apart.
+- **Core tables** (read all over) count for less when read; writing a table always binds.
+- `CODEBRAIN_CLUSTER_RESOLUTION` (default 0.6; below 1 gives fewer, larger clusters) tunes the grain. On mall, 0.6
+  gives 22 clusters that follow its business capabilities (largest 9% of the classes, modularity 0.83).
+
+`POST /v1/discovery/entry-points {project, clusters, sha, packages, files}` lists a domain's URLs, scheduled jobs and
+message listeners, with the tables each writes and reads and the code outside the domain it reaches. By `clusters`
+(the ids a context was made of, at the commit of that code map) it works however the code is packaged; `packages` and
+`files` add to them, or stand alone. `GET /v1/discovery/drift` measures the code against the registered domains and
+features after each sync. All are worked out once per indexed commit.
+
+To judge how a monolith clusters without its code leaving the bank:
+
+```bash
+.venv/bin/python -m codebrain code-map --project bank          # numbers only: sizes, largest share, modularity, ...
+```
+
+It names no class, package, table or URL. A largest cluster well above 25% of the classes, or modularity at 0.3 or
+below, means the code is tangled: lower `CODEBRAIN_GOD_METHODS` or `CODEBRAIN_SHARED_SHARE`, or raise the resolution,
+and run it again. The agents are told when the code clusters weakly, and to lean on reading the code there.
+
 ## MCP
 
 The same questions as MCP tools (`feature_context`, `impact`, `reuse_check`, `parity`, `status`; all read-only),
@@ -89,7 +121,7 @@ path, so it can be sent out (`tests/test_report.py` checks this). `--names` adds
 
 | Files | What becomes graph |
 |---|---|
-| `*.java` (tree-sitter) | classes, methods (parameters, return types), Spring `@*Mapping` endpoints, calls with their receiver's type, `@Autowired` fields, view names a controller returns (`"cart/Cart"`, `new ModelAndView(VIEW)`, `redirect:`), SQL written in strings (`jdbcTemplate.update("INSERT ..." + ...)`), iBatis calls naming a statement, `getMethod("x")` reflection; string constants of the file stand in wherever a literal would |
+| `*.java` (tree-sitter) | classes, methods (parameters, return types), Spring `@*Mapping` endpoints, scheduled jobs and message listeners (`@Scheduled`, `@JmsListener`, `@KafkaListener`, `@RabbitListener`, `@EventListener`, a Quartz job's `execute`), calls with their receiver's type, `@Autowired` fields, view names a controller returns (`"cart/Cart"`, `new ModelAndView(VIEW)`, `redirect:`), SQL written in strings (`jdbcTemplate.update("INSERT ..." + ...)`), iBatis calls naming a statement, `getMethod("x")` reflection; string constants of the file stand in wherever a literal would |
 | MyBatis `<mapper>` / iBatis `<sqlMap>` XML | SQL statements, with their `<sql>`/`<include refid>` fragments put in, and the tables they read and write (sqlglot, Oracle dialect) |
 | Spring XML `<beans>` | which bean each `<property ref>` / `<constructor-arg ref>` wires in (it decides the implementation a field gets); controllers mapped by bean name (`<bean name="/x.do">`) or a `SimpleUrlHandlerMapping` |
 | `struts-config.xml` | `/x.do` actions to their action class, and the pages of their `input` and `<forward>`s |
