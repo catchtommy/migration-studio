@@ -27,6 +27,17 @@ def _allow_long_paths() -> None:
 _allow_long_paths()
 
 
+def at(repo: Path | str) -> list[str]:
+    """`git` for a command run in `repo`. A bare repository (the monolith's mirror) is named with --git-dir: with
+    safe.bareRepository=explicit (a hardening setting some machines have) git won't use a bare repository it finds
+    from the working folder ("not in a git directory", "cannot use bare repository"), but always accepts one given
+    explicitly. A checkout is found from the working folder, as before."""
+    p = Path(repo)
+    if not (p / ".git").exists() and (p / "HEAD").is_file() and (p / "objects").is_dir():
+        return ["git", "--git-dir", str(p.resolve())]
+    return ["git"]
+
+
 class GitError(RuntimeError):
     pass
 
@@ -95,7 +106,7 @@ def rename_with_retry(src: Path, dst: Path) -> None:
 
 def hash_bytes(repo: Path, data: bytes) -> str:
     """Store content as a blob in the repository; returns its id."""
-    proc = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=repo, input=data, capture_output=True)
+    proc = subprocess.run([*at(repo), "hash-object", "-w", "--stdin"], cwd=repo, input=data, capture_output=True)
     if proc.returncode != 0:
         raise GitError(f"git hash-object failed: {proc.stderr.decode(errors='replace').strip()}")
     return proc.stdout.decode().strip()
@@ -109,7 +120,7 @@ def valid_branch(name: str) -> bool:
 
 def read_blob(repo: Path, rev: str, path: str) -> bytes | None:
     """A file's bytes at a commit (None when it doesn't exist there)."""
-    proc = subprocess.run(["git", "cat-file", "blob", f"{rev}:{path}"], cwd=repo, capture_output=True)
+    proc = subprocess.run([*at(repo), "cat-file", "blob", f"{rev}:{path}"], cwd=repo, capture_output=True)
     return proc.stdout if proc.returncode == 0 else None
 
 
@@ -130,7 +141,7 @@ def merge_file(ours: bytes, base: bytes, theirs: bytes, labels: tuple[str, str, 
 
 def git(repo: Path, *args: str, stdin: str | None = None, env: dict | None = None) -> str:
     """Run git in `repo`. `env` adds environment variables (e.g. a user's credentials, see app/git_auth.py)."""
-    proc = subprocess.run(["git", *_AUTHOR, *args], cwd=repo, capture_output=True, text=True, encoding="utf-8", errors="replace", input=stdin,
+    proc = subprocess.run([*at(repo), *_AUTHOR, *args], cwd=repo, capture_output=True, text=True, encoding="utf-8", errors="replace", input=stdin,
                           env={**os.environ, **env} if env else None)
     if proc.returncode != 0:
         raise GitError(f"git {' '.join(args)} failed: {proc.stderr.strip()}")
@@ -190,7 +201,7 @@ def clone_mirror(url: str, path: Path, env: dict | None = None) -> None:
 
 def _config_values(repo: Path, key: str) -> list[str]:
     """A config key's values in `repo` ([] when it isn't set: `git config --get` exits 1 then, with no message)."""
-    proc = subprocess.run(["git", "config", "--get-all", key], cwd=repo, capture_output=True, text=True,
+    proc = subprocess.run([*at(repo), "config", "--get-all", key], cwd=repo, capture_output=True, text=True,
                           encoding="utf-8", errors="replace")
     if proc.returncode == 1:
         return []
@@ -203,7 +214,7 @@ def is_mirror(path: Path) -> bool:
     """Whether `path` is itself a bare repository. False for a folder that isn't one (left by an interrupted clone,
     or emptied), where git would otherwise use whatever repository encloses it (the studio's own, when the data
     folder is inside it)."""
-    proc = subprocess.run(["git", "rev-parse", "--is-bare-repository", "--absolute-git-dir"], cwd=path,
+    proc = subprocess.run([*at(path), "rev-parse", "--is-bare-repository", "--absolute-git-dir"], cwd=path,
                           capture_output=True, text=True, encoding="utf-8", errors="replace")
     if proc.returncode != 0:
         if "not a git repository" in proc.stderr.lower():
@@ -232,7 +243,7 @@ def fetch_mirror(path: Path, url: str, env: dict | None = None) -> None:
 
 def commit_info(repo: Path, ref: str) -> dict | None:
     """The commit `ref` points at: sha, subject, author and date (None when there's no such ref)."""
-    proc = subprocess.run(["git", "log", "-1", "--format=%H%x00%s%x00%an%x00%cI", ref, "--"], cwd=repo,
+    proc = subprocess.run([*at(repo), "log", "-1", "--format=%H%x00%s%x00%an%x00%cI", ref, "--"], cwd=repo,
                           capture_output=True, text=True, encoding="utf-8", errors="replace")
     if proc.returncode != 0 or not proc.stdout.strip():
         return None
@@ -243,7 +254,7 @@ def commit_info(repo: Path, ref: str) -> dict | None:
 def count_commits(repo: Path, since: str, until: str, exclude: str | None = None) -> int | None:
     """Commits in since..until; with `exclude` (a folder), only those that change something outside it."""
     paths = ["--", ".", f":(exclude){exclude}"] if exclude else []
-    proc = subprocess.run(["git", "rev-list", "--count", f"{since}..{until}", *paths], cwd=repo, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    proc = subprocess.run([*at(repo), "rev-list", "--count", f"{since}..{until}", *paths], cwd=repo, capture_output=True, text=True, encoding="utf-8", errors="replace")
     return int(proc.stdout.strip()) if proc.returncode == 0 else None
 
 
@@ -253,7 +264,7 @@ EMPTY = ("has no commit yet (an empty repository): push a first commit to its ba
 
 def is_empty(repo: Path) -> bool:
     """Whether a repository (a checkout or a mirror) has no commit at all: a new, empty repository."""
-    proc = subprocess.run(["git", "rev-list", "-n", "1", "--all"], cwd=repo, capture_output=True, text=True)
+    proc = subprocess.run([*at(repo), "rev-list", "-n", "1", "--all"], cwd=repo, capture_output=True, text=True)
     return proc.returncode == 0 and not proc.stdout.strip()
 
 
@@ -266,12 +277,12 @@ def has_commits(repo: Path) -> bool:
 def has_commit(repo: Path, sha: str | None) -> bool:
     if not sha or not (repo / ".git").exists():
         return False
-    return subprocess.run(["git", "cat-file", "-e", f"{sha}^{{commit}}"], cwd=repo, capture_output=True).returncode == 0
+    return subprocess.run([*at(repo), "cat-file", "-e", f"{sha}^{{commit}}"], cwd=repo, capture_output=True).returncode == 0
 
 
 def is_ancestor(repo: Path, ancestor: str, descendant: str) -> bool:
     """Whether `ancestor` is in the history of `descendant` (equal counts)."""
-    proc = subprocess.run(["git", "merge-base", "--is-ancestor", ancestor, descendant], cwd=repo, capture_output=True)
+    proc = subprocess.run([*at(repo), "merge-base", "--is-ancestor", ancestor, descendant], cwd=repo, capture_output=True)
     return proc.returncode == 0
 
 

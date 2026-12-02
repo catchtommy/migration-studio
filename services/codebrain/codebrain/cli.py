@@ -44,6 +44,9 @@ def main(argv: list[str] | None = None) -> None:
     mcp.add_argument("--http", type=int, default=None, metavar="PORT", help="streamable HTTP on this local port")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    from codebrain import config
+    for path in config.load_env():  # before anything reads its settings (the environment still wins)
+        logging.getLogger("codebrain").info("Settings read from %s", path)
 
     from codebrain import indexer
     if args.command == "repo-add":

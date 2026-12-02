@@ -28,6 +28,7 @@ from sqlalchemy import select
 from app import delivery, repos, settings_store
 from app.db.models import FileReservation, Run, utcnow
 from app.db.session import emit, session_scope
+from app.tools import git_ops
 
 log = logging.getLogger(__name__)
 
@@ -118,16 +119,18 @@ def _graph_behind(run: Run, monolith: str) -> str | None:
                             f"why): this step goes on with the graph at {repo.synced_sha[:10]}")
         return None
     mirror = repos.mirror_dir(run.project, monolith)
+    if not mirror.is_dir():
+        return None  # no copy to compare with yet
     branch = run.base_branch or "HEAD"
 
     def git(*args) -> str | None:
-        proc = subprocess.run(["git", "-C", str(mirror), *args], capture_output=True, text=True)
+        proc = subprocess.run([*git_ops.at(mirror), *args], cwd=mirror, capture_output=True, text=True)
         return proc.stdout.strip() if proc.returncode == 0 else None
 
     head = git("rev-parse", "--verify", f"{branch}^{{commit}}")
     if not head or head == repo.synced_sha or git("cat-file", "-e", f"{repo.synced_sha}^{{commit}}") is None:
         return None
-    if subprocess.run(["git", "-C", str(mirror), "merge-base", "--is-ancestor", repo.synced_sha, head]).returncode:
+    if subprocess.run([*git_ops.at(mirror), "merge-base", "--is-ancestor", repo.synced_sha, head], cwd=mirror).returncode:
         return None  # not behind (ahead, or another line): nothing to wait for
     behind = int(git("rev-list", "--count", "--first-parent", f"{repo.synced_sha}..{head}") or 0)
     if behind == 0:

@@ -8,8 +8,18 @@ class GitError(RuntimeError):
     pass
 
 
+def _cmd(repo: Path) -> list[str]:
+    """`git` pointed at the copy. A bare mirror is named with --git-dir: with safe.bareRepository=explicit (a
+    hardening setting some machines have) git refuses a bare repository it finds through -C ("cannot use bare
+    repository"), but always accepts one given explicitly. A clone with a working tree is reached with -C."""
+    repo = Path(repo)
+    if not (repo / ".git").exists() and (repo / "HEAD").is_file() and (repo / "objects").is_dir():
+        return ["git", "--git-dir", str(repo)]
+    return ["git", "-C", str(repo)]
+
+
 def _git(repo: Path, *args: str, data: bytes | None = None) -> bytes:
-    done = subprocess.run(["git", "-C", str(repo), *args], input=data, capture_output=True)
+    done = subprocess.run([*_cmd(repo), *args], input=data, capture_output=True)
     if done.returncode != 0:
         raise GitError(f"git {' '.join(args[:2])} failed: {done.stderr.decode(errors='replace').strip()}")
     return done.stdout
@@ -38,7 +48,7 @@ def add_remote(repo: Path, name: str, url: str) -> None:
 
 
 def is_ancestor(repo: Path, ancestor: str, descendant: str) -> bool:
-    return subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", ancestor, descendant],
+    return subprocess.run([*_cmd(repo), "merge-base", "--is-ancestor", ancestor, descendant],
                           capture_output=True).returncode == 0
 
 
@@ -76,7 +86,7 @@ def read_blobs(repo: Path, blobs: list[str]) -> dict[str, bytes]:
 
 def grep_files(repo: Path, sha: str, pattern: str, globs: tuple[str, ...]) -> int:
     """How many files at the commit match an extended regular expression (git grep: no checkout needed)."""
-    done = subprocess.run(["git", "-C", str(repo), "grep", "-l", "-I", "-E", pattern, sha, "--", *globs],
+    done = subprocess.run([*_cmd(repo), "grep", "-l", "-I", "-E", pattern, sha, "--", *globs],
                           capture_output=True)
     if done.returncode not in (0, 1):  # 1: nothing matched
         raise GitError(f"git grep failed: {done.stderr.decode(errors='replace').strip()}")

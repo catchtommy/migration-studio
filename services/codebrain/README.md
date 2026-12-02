@@ -20,6 +20,10 @@ export CODEBRAIN_TOKEN=...            # optional: the bearer token callers must 
 .venv/bin/python -m codebrain serve --port 8080
 ```
 
+The settings can also go in a `.env` file instead of the environment (see `.env.example`). It is read from the folder
+the Code Brain is started from, then from `services/codebrain/`, or from the file `CODEBRAIN_ENV_FILE` names. A
+variable set in the environment wins over the file.
+
 Then point the Studio at it: project settings `codebrain_provider=http`, `codebrain_url=http://<host>:8080`, and
 `STUDIO_CODEBRAIN_TOKEN` in the backend's environment when a token is set. CI calls `POST /v1/sync` with the merge
 commit after each merge; only the files that changed are parsed again.
