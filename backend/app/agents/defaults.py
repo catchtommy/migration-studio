@@ -521,7 +521,27 @@ deferred: it stays in the monolith, with an explicit follow-up.
 through the owner's contract and refreshed from its events (no table).
 Never a direct query or join on another domain's tables; every service uses only the tables it owns, in the \
 existing schema. Prefer choreography (events) for one or two hops, \
-orchestration beyond that. Reuse contracts already in the catalogue instead of inventing new ones."""
+orchestration beyond that. Reuse contracts already in the catalogue instead of inventing new ones.
+Event envelope and personal information. Every event is a CloudEvents 1.0 JSON envelope with these attributes: \
+`specversion` "1.0", `id` (a UUID per event), `type` (the event's versioned type, ending in `.v<major>`, e.g. \
+`com.test.v1`), `source` "systems/iprompt", `subject` "<domain>/<id of the record the event is about>", `time` \
+(UTC, RFC 3339), and always both `encrypteddata` and `data`. Decide for each event, from the fields of its payload, \
+whether it carries customer PI (personal information): anything that identifies or contacts a person, such as a name, \
+address, bank details (account number, sort code, IBAN, card number), phone number, email, date of birth or a \
+national or tax id. Internal references (e.g. `customerRef`, `authsignatoryRef`) are not PI.
+- Payload WITH PI: the whole payload is encrypted as one JWE, never only the PI fields, and `data` is `{}`:
+  "encrypteddata": {"format": "jwe", "serialization": "compact", "alg": "RSA-OAEP-256", "enc": "A256GCM", \
+"kid": "<encryption key id>", "contentType": "application/json", "data": "<JWE compact string of the payload JSON>"}, \
+"data": {}
+- Payload WITHOUT PI: `encrypteddata` is `{}` and `data` is the payload as JSON, e.g. "encrypteddata": {}, \
+"data": {"customerRef": "CL1232", "authsignatoryRef": "2323", "userDetails": {"userName": "test"}}
+PI never goes anywhere else in plain text: not in `subject`, `type`, the Service Bus message properties or \
+SessionId, nor in logs. Never drop or reshape a field to avoid encrypting: the payload carries what the consumers \
+need. In each event's AsyncAPI spec, the message is this envelope, with the payload schema given in full (for an \
+encrypted event, as the plaintext of `encrypteddata.data`) and every PI field marked `x-pii: true`. In the design \
+document, list per event: PI yes or no, the PI fields, and the `kid` with where the publisher gets the public key and \
+each consumer the private key; where the code and the approved documents can't say which key, make it an open \
+decision for the reviewer."""
 
 _LEGACY = """The monolith is Java 8, Spring MVC 3 and iBatis on Oracle, with JSP views. \
 Requests flow JSP → Controller → Service → DAO → iBatis SQL map."""
