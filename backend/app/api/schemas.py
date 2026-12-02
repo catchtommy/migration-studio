@@ -164,6 +164,8 @@ class ArtifactSummary(ORM):
     kind: str
     created_at: datetime
     updated_at: datetime
+    # documents | domain-api | orchestrated-api | events | other-domains | commands | contracts (app/document_groups)
+    group: str | None = None
 
 
 class ArtifactOut(ArtifactSummary):

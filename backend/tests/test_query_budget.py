@@ -58,7 +58,8 @@ def test_run_page_reads_a_fixed_number_of_statements(client):
 
     with statements() as seen:
         assert client.get(f"/api/runs/{run_id}/artifacts").status_code == 200
-    assert not any("artifacts.content" in s for s in seen), seen  # the list never shows the documents
+    # the list never loads the documents, except the two contract listings it groups the specs by
+    assert not any("artifacts.content" in s and "artifacts.name IN" not in s for s in seen), seen
 
 
 def test_new_events_are_signalled_to_the_activity_stream(client):

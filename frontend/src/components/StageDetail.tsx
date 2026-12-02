@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
 import { api, type AuditEvent, type Question, type RunDetail, type StageDef } from "../lib/api";
@@ -7,7 +7,7 @@ import { ActivityLog } from "./ActivityLog";
 import { ArtifactViewer } from "./ArtifactViewer";
 import { RestartPanel } from "./RestartPanel";
 import { ChangeStepPanel, changedSince } from "./ChangeStepPanel";
-import { chosen, DocumentPicker, type DocumentChoice } from "./DocumentPicker";
+import { chosen, DocumentPicker, GROUP_LABELS, grouped, type DocumentChoice } from "./DocumentPicker";
 import { DiffView } from "./DiffView";
 import { TokenUsage } from "./TokenUsage";
 import { StepInputs } from "./StepInputs";
@@ -187,9 +187,17 @@ export function StageDetail({ stage, stages, run, events, questions }: {
                     onDownload={() => api.downloadRunDocuments(run.id)}
                   />
                 </div>
-                {chosen(shown, doc).map((a) => (
-                  <ArtifactViewer key={a.id} artifactId={a.id} editable={editable} />
-                ))}
+                {(() => {
+                  const { docs, headings } = grouped(chosen(shown, doc));
+                  return docs.map((a, i) => (
+                    <Fragment key={a.id}>
+                      {headings && (i === 0 || (docs[i - 1].group ?? "documents") !== (a.group ?? "documents")) && (
+                        <h3 className="mt-4 text-xs font-semibold uppercase tracking-wide text-subtle">{GROUP_LABELS[a.group ?? "documents"]}</h3>
+                      )}
+                      <ArtifactViewer artifactId={a.id} editable={editable} />
+                    </Fragment>
+                  ));
+                })()}
               </>
             ))}
           {tab === "changes" && <DiffView runId={run.id} executionId={execution.id} />}

@@ -738,10 +738,17 @@ def answer_question(question_id: int, body: AnswerIn, db: Session = Depends(get_
 
 @router.get("/runs/{run_id}/artifacts", response_model=list[ArtifactSummary])
 def list_artifacts(run_id: str, db: Session = Depends(get_db)):
-    _run_or_404(db, run_id)
-    # Without the documents' content (every attempt's documents; the list doesn't show it)
-    return db.scalars(select(Artifact).where(Artifact.run_id == run_id).order_by(Artifact.id)
+    run = _run_or_404(db, run_id)
+    # Without the documents' content (every attempt's documents; the list doesn't show it), each with its group
+    from app import contracts_store, document_groups
+
+    rows = db.scalars(select(Artifact).where(Artifact.run_id == run_id).order_by(Artifact.id)
                       .options(defer(Artifact.content))).all()
+    listings = db.scalars(select(Artifact).where(
+        Artifact.run_id == run_id,
+        Artifact.name.in_((contracts_store.LINKED_CONTRACTS_FILE, contracts_store.DECISIONS_FILE)))).all()
+    group = document_groups.groups(rows, run.domain or "", listings)
+    return [ArtifactSummary.model_validate(a).model_copy(update={"group": group.get(a.id)}) for a in rows]
 
 
 @router.get("/runs/{run_id}/documents.zip")

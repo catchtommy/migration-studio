@@ -397,7 +397,11 @@ export interface ArtifactSummary {
   kind: string;
   created_at: string;
   updated_at: string;
+  /** What the document is, for listing a design's documents under headings (backend app/document_groups.py). */
+  group?: DocumentGroup | null;
 }
+
+export type DocumentGroup = "documents" | "domain-api" | "orchestrated-api" | "events" | "other-domains" | "commands" | "contracts";
 
 /** A text several agents' instructions include as a placeholder, `{{key}}`, filled in when a step starts. */
 export interface SharedText {

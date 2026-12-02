@@ -1,10 +1,31 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
-import type { ArtifactSummary } from "../lib/api";
+import { Fragment, useEffect, useId, useMemo, useRef, useState } from "react";
+import type { ArtifactSummary, DocumentGroup } from "../lib/api";
 import { documentGuide } from "../lib/documentGuide";
 
 export type DocumentChoice = number | "all";
 
 const KIND_LABELS: Record<string, string> = { markdown: "MD", yaml: "YAML", openapi: "OpenAPI", java: "Java", text: "Text" };
+
+/** The headings a design's documents are listed under, in this order. */
+export const GROUP_LABELS: Record<DocumentGroup, string> = {
+  documents: "Design documents",
+  "domain-api": "Domain API",
+  "orchestrated-api": "Orchestrated API",
+  events: "Events",
+  "other-domains": "Other-domain APIs (temporary in the monolith)",
+  commands: "Commands this domain receives",
+  contracts: "Other contracts",
+};
+const GROUP_ORDER = Object.keys(GROUP_LABELS) as DocumentGroup[];
+const groupOf = (d: { group?: DocumentGroup | null }): DocumentGroup => d.group ?? "documents";
+
+/** The documents in heading order (stable within a heading), and whether to show headings: only when they say
+ * something, i.e. the documents fall under more than one. */
+export function grouped<T extends { group?: DocumentGroup | null }>(docs: T[]): { docs: T[]; headings: boolean } {
+  const headings = new Set(docs.map(groupOf)).size > 1;
+  if (!headings) return { docs, headings };
+  return { docs: [...docs].sort((a, b) => GROUP_ORDER.indexOf(groupOf(a)) - GROUP_ORDER.indexOf(groupOf(b))), headings };
+}
 
 /** A path without the run's documents folder (.migration/<domain>/<operation>/), which every document shares. */
 export function shortPath(path: string): string {
@@ -26,10 +47,11 @@ export function DocumentPicker({ docs, value, onChange }: { docs: ArtifactSummar
   const input = useRef<HTMLInputElement>(null);
   const listId = useId();
 
-  const options = useMemo(() => {
+  const { options, headings } = useMemo(() => {
     const q = query.trim().toLowerCase();
-    const matching = docs.filter((d) => !q || d.name.toLowerCase().includes(q) || d.path.toLowerCase().includes(q));
-    return [...(q ? [] : [{ id: "all" as const, name: `All documents (${docs.length})`, path: "", kind: "" }]), ...matching];
+    const matching = grouped(docs.filter((d) => !q || d.name.toLowerCase().includes(q) || d.path.toLowerCase().includes(q)));
+    const all = { id: "all" as const, name: `All documents (${docs.length})`, path: "", kind: "", group: null };
+    return { options: [...(q ? [] : [all]), ...matching.docs], headings: matching.headings };
   }, [docs, query]);
   const current = value === "all" ? undefined : docs.find((d) => d.id === value);
 
@@ -99,9 +121,16 @@ export function DocumentPicker({ docs, value, onChange }: { docs: ArtifactSummar
             {options.map((o, i) => {
               const selected = o.id === value || (o.id === "all" && !current);
               const guide = o.path ? documentGuide(o.path) : undefined;
+              const prev = options[i - 1];
+              const heading = headings && o.id !== "all" && (!prev || prev.id === "all" || groupOf(prev) !== groupOf(o));
               return (
+                <Fragment key={o.id}>
+                {heading && (
+                  <li role="presentation" className="px-2 pb-0.5 pt-2 text-[11px] font-semibold uppercase tracking-wide text-subtle">
+                    {GROUP_LABELS[groupOf(o)]}
+                  </li>
+                )}
                 <li
-                  key={o.id}
                   id={`${listId}-${i}`}
                   role="option"
                   aria-selected={selected}
@@ -118,6 +147,7 @@ export function DocumentPicker({ docs, value, onChange }: { docs: ArtifactSummar
                   </span>
                   {o.kind && <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] uppercase text-subtle">{KIND_LABELS[o.kind] ?? o.kind}</span>}
                 </li>
+                </Fragment>
               );
             })}
           </ul>

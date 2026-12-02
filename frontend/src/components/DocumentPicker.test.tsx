@@ -67,3 +67,33 @@ test("each document says what it is, under its name and as a tooltip", () => {
   expect(option.getAttribute("title")).toMatch(/Used: Approved \(and changed if needed/);
   expect(screen.getByRole("option", { name: /notes\.txt/ }).getAttribute("title")).toBeNull(); // nothing to say
 });
+
+test("a design's documents are listed under headings, in heading order", () => {
+  const g = (id: number, path: string, group: ArtifactSummary["group"]) => ({ ...doc(id, `.migration/loan/approve/${path}`), group });
+  const docs = [
+    g(1, "contracts/events/loan.approved.yaml", "events"),
+    g(2, "domain-design.md", "documents"),
+    g(3, "orchestrator-openapi.yaml", "orchestrated-api"),
+    g(4, "contracts/other-domains/customer.get-kyc.yaml", "other-domains"),
+    g(5, "openapi.yaml", "domain-api"),
+  ];
+  render(<DocumentPicker docs={docs} value="all" onChange={() => {}} />);
+  fireEvent.click(screen.getByRole("button", { name: "Choose a document" }));
+  const items = screen.getByRole("listbox").querySelectorAll("li");
+  const label = (li: Element) => (li.getAttribute("role") === "option" ? li.querySelector("span span")?.textContent : li.textContent);
+  expect([...items].map(label)).toEqual([
+    "All documents (5)",
+    "Design documents", "domain-design.md",
+    "Domain API", "openapi.yaml",
+    "Orchestrated API", "orchestrator-openapi.yaml",
+    "Events", "loan.approved.yaml",
+    "Other-domain APIs (temporary in the monolith)", "customer.get-kyc.yaml",
+  ]);
+  expect(screen.getAllByRole("option")).toHaveLength(6); // headings aren't options
+});
+
+test("no headings when every document is in one group", () => {
+  render(<DocumentPicker docs={DOCS} value="all" onChange={() => {}} />);
+  fireEvent.click(screen.getByRole("button", { name: "Choose a document" }));
+  expect(screen.queryByText("Design documents")).toBeNull();
+});

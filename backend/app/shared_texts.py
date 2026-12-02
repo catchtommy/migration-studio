@@ -38,6 +38,8 @@ PREVIOUS_DEFAULT_HASHES: dict[str, set[str]] = {
     "allocation_rules": {"8ac449538e482f391e42546d5078290acbf4af943f3f8eb5dc407992d90081ef"},
     "integration_rules": {"4b3eb1458b581abd4d48dbc3c1c691ffce3bcba4268a97f844490928070abbd7",
         "3a65aa3ed922d16d5d437fd942b68cc26125ff293036b873b62c9225391c2df0"},
+    "decisions_format": {"6992265d5c7b2d7b3389dd833e2e04077b07e3fc43cf859d3225d99bbf65a30d"},
+    "linked_domain_contracts_format": {"449c303fdb95085052a5d92fe104629ae7c1ee979953a7d0efe0fc8643839317"},
     "module_extraction_format": {"302734b9df1f6ed370746e9dc648dcea6c4fae7020b2dfc2e2d58425a600a892",
         "d13a3bd1c9a23f1d750dcbe2d06559ee7358edf7e185752934bc9ef41b6b0373",
         "96f46e906618b6ede29b8905653b0c6e33310d3c7e81e0a801c24101d4494e53"},

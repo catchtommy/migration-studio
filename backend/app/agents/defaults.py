@@ -95,14 +95,19 @@ contracts:                          # new contracts, or changes to existing ones
     version: "1"
     consumers: [loan]
     description: Current KYC status of a customer
-    spec: contracts/customer.get-kyc-status.yaml   # OpenAPI (api) or AsyncAPI (event/command), relative to this file
+    spec: contracts/other-domains/customer.get-kyc-status.yaml   # OpenAPI (api) or AsyncAPI (event/command),
+                                    #   relative to this file, in the folder for its kind: contracts/events/ (any
+                                    #   event), contracts/other-domains/ (an api or command another domain provides:
+                                    #   served from the monolith until that domain is migrated), contracts/domain-api/
+                                    #   (an api this domain provides to others), contracts/commands/ (a command this
+                                    #   domain receives). A spec that already exists keeps its path: never move one
   - key: loan.loan-approved
     provider: loan
     kind: event
     name: Loan approved
     version: "1"
     consumers: [customer]
-    spec: contracts/loan.loan-approved.yaml
+    spec: contracts/events/loan.loan-approved.yaml
 ```"""
 
 # Machine-readable discovery results. Validated before the agent finishes; approving the gate updates the domains
@@ -232,7 +237,10 @@ contracts:                          # at least one per outbound dependency in do
     reuse: false                    # true: already in the catalogue under this key; no spec or binding needed
     interactions: [X1]              # ids from cross-domain.yaml
     relies_on: Answer is current (no cache); fails closed when the customer is unknown
-    spec: contracts/customer.get-kyc-status.yaml    # OpenAPI 3.1 (api) or AsyncAPI 3 (event/command)
+    spec: contracts/other-domains/customer.get-kyc-status.yaml    # OpenAPI 3.1 (api) or AsyncAPI 3 (event/command),
+                                    #   in the folder for its kind: contracts/other-domains/ (an api or command a
+                                    #   linked domain provides), contracts/events/ (an event). A spec that already
+                                    #   exists keeps its path: never move one
     binding:                        # TEMPORARY: how the monolith provides it while customer is not migrated
       delegates_to: ["com.acme.customer.CustomerService#getKycStatus"]
       remove_when: The customer service provides this contract
