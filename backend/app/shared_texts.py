@@ -35,7 +35,8 @@ PREVIOUS_DEFAULT_HASHES: dict[str, set[str]] = {
         "cd47ed977ecce9c1a15de5b4984f282c89332c4f04a203af06941579dbf4bea5",
         "4dac012e5480a51b232adb345911da8b44362a2253ceb6110722cefcf2c0d8db"},
     "rest_rules": {"b54eabfb50dbc3fa6638c9e39678892b4304ff9da150d634520049bb3444ba98"},
-    "allocation_rules": {"8ac449538e482f391e42546d5078290acbf4af943f3f8eb5dc407992d90081ef"},
+    "allocation_rules": {"8ac449538e482f391e42546d5078290acbf4af943f3f8eb5dc407992d90081ef",
+        "f873fd4c6e26e813a4cf13f25cedf107bd91c40ce23ee03e091bad2e3c1ee0f2"},  # before UI validations of sent fields
     "integration_rules": {"4b3eb1458b581abd4d48dbc3c1c691ffce3bcba4268a97f844490928070abbd7",
         "3a65aa3ed922d16d5d437fd942b68cc26125ff293036b873b62c9225391c2df0"},
     "decisions_format": {"6992265d5c7b2d7b3389dd833e2e04077b07e3fc43cf859d3225d99bbf65a30d"},

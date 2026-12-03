@@ -408,6 +408,18 @@ def _functional_allocation_problems(output_dir: Path, allocation: dict) -> list[
         unknown = sorted(r for r in given if r not in everything)
         if unknown:
             problems.append(f"{where}: requirements {', '.join(unknown[:20])} are not defined in {fs.SPEC_FILE}")
+        as_is = output_dir / fs.AS_IS_FILE
+    if as_is.is_file():  # a UI validation of a field the server receives: the migrated service enforces it too
+        sent = set(fs.ui_rules_on_sent_fields(as_is.read_text(encoding="utf-8")))
+        for i in items:
+            ui_only = sorted(sent & set(i.get("requirements") or [])) if i["placement"] == "ui-unchanged" else []
+            if ui_only:
+                problems.append(
+                    f"{where} functionality {i['id']}: {', '.join(ui_only)} validate(s) a field the page sends to the "
+                    f"server ({fs.AS_IS_FILE}'s Rule enforcement), so it is not ui-unchanged: once migrated, the "
+                    "service receives that field and enforces the same rule, with the same message. Place it with "
+                    "the operation that receives the field (normally domain), with its MSG ids, listed once (the "
+                    "page's own check needs no functionality of its own); only the reviewer may keep it in the UI.")
     return problems
 
 
@@ -1598,7 +1610,9 @@ def check_functional_allocation(run_id: str, reviewed_stages: list[str]) -> None
         return
     allocation = parse_functional_allocation(content)
     # The same checks the dependency step had to pass, against the run's documents as they are now (a reviewer may
-    # have changed a placement): the design must be able to follow what is approved.
+    # have changed a placement): the design must be able to follow what is approved. Without as-is.md on purpose: a
+    # reviewer may keep a UI validation of a field the server receives in the UI only (ui-unchanged), which the
+    # dependency step itself may not decide.
     import tempfile
 
     from app import workspace

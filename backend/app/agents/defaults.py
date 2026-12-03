@@ -696,7 +696,18 @@ gate."""
 _ALLOCATION_RULES = """How to allocate the functionalities. Break the feature into its functionalities: each thing it \
 does that a business user would name (a validation, an update, a lookup, a note, a letter, an audit record), \
 following the code from its entry points. Give each one placement, taking the FIRST of these that fits:
-1. `ui-unchanged`: enforced only in the JSP or JavaScript; it stays as it is.
+1. `ui-unchanged`: enforced only in the JSP or JavaScript, on nothing the server receives: page behaviour \
+(showing, hiding or enabling fields, formatting, a confirmation dialog) or a check on a field the page doesn't send. \
+It stays as it is. A UI validation of a field the page SENDS to the server (`as-is.md`'s "Rule enforcement": \
+Enforced in UI, the field sent) is never `ui-unchanged` (checked): the UI stays as it is, but once the feature runs \
+in its microservice, the service receives that field, from the page and from any other caller, so it enforces the \
+same rule on it, with the same message (a VAL error mapped to the UI's MSG id). Place it with the operation that \
+receives the field, normally `domain`; its MSG ids go with it. The page's own check needs no functionality of its \
+own: list the rule once, on that placement. Its reason says the legacy server doesn't enforce it today; when another \
+entry point sends the same field without that page's check (a batch job, an import, another domain), enforcing it \
+rejects input that is accepted today: ask the user whether the rule applies to every caller, and record the answer \
+in the reason. When the user decides the server must not enforce it, say so in the reason and leave it placed with \
+the operation: the reviewer decides at the analysis gate, and may change it to `ui-unchanged` there.
 2. `event-handler`: a side effect, in another domain or later in this one, that the caller doesn't wait for: notes, \
 letters, notifications, audit records, and work fanned out over another domain's records. The legacy code often does \
 it inline (it fetches the other domain's records and loops over them in the same request); once migrated, the \
@@ -1300,8 +1311,12 @@ and report with ask_user.
 path, each validation or error branch, and the DAO calls (arguments and order) with the DAO mocked, through the \
 legacy service. When the run has a `functional-spec.md`: one test (at least) per business rule (BR) and message \
 (MSG) the "Functional allocation" of `domain-design.md` gives the domain, found in the code through `as-is.md`'s \
-"Rule enforcement" and "Messages" (rules enforced only in the UI are not tested here), each test named with its \
-id. Run them; they must pass before anything else. Commit them. They run again later with the toggle at \
+"Rule enforcement" and "Messages" (rules enforced only in the UI are not tested here: the legacy server doesn't \
+enforce them), each test named with its id. A UI rule on a field the API receives, which the design gives the \
+domain, is a new check in the module's public API (the JSP keeps its own): test it in the module's own tests, named \
+with its id, with the field invalid as the rule describes and the VAL error of `domain-design.md`'s "Errors" table. \
+Characterization tests use inputs that pass such a rule (what the page lets through): they run again against the \
+module, which rejects the rest. Run them; they must pass before anything else. Commit them. They run again later with the toggle at \
 `monolith`, unchanged.
 3. Write the ordered checklist of the steps below, for this feature, at the top of `modular-monolith.md`.
 4. Do the steps one at a time. After each: compile and test the affected modules, run `check_module_guardrails`, then \
@@ -1422,7 +1437,8 @@ identical, the wiring test
 ### Known limitations: event delivery, temporary bridge classes with their `remove_when`, the legacy code kept until \
 the feature runs on the new flow
 ### Rollback: set the toggle to `legacy`, or revert the commit
-### Functional coverage: the domain's BR and MSG ids, each with its characterization test
+### Functional coverage: the domain's BR and MSG ids, each with its characterization test (a UI rule the module now \
+enforces on a field it receives: its module test)
 
 {_COVERAGE}""",
 
@@ -2096,8 +2112,11 @@ more is listed as "unused" with the evidence (no mapping or link, a job not sche
    - Transactions, caching, security checks and anything configured in XML rather than code.
    - Inputs, outputs and the response or view returned.
    - "Rule enforcement": a table `| BR id | Enforced in (UI / server) | Code location | Condition as implemented | \
-What the code does |`, one row per business rule (UI: JSP or JavaScript validation; server: Java). Only the code \
-side: the rule's business wording is in `functional-spec.md`.
+What the code does | Fields (sent to the server?) |`, one row per business rule (UI: JSP or JavaScript validation; \
+server: Java). Fields: each input field the rule checks, with whether the page submits it to the server and as \
+what (`amount: sent as request parameter amount`, `confirmEmail: not sent`), or `-` for a rule on no input field. \
+A UI rule on a field that is sent matters: the server receives that field and, once migrated, must enforce the same \
+rule on it. Only the code side: the rule's business wording is in `functional-spec.md`.
    - "Messages": a table `| MSG id | Kind (error / warning / confirmation) | Trigger | Produced by (code location: \
 the check, exception or handler) | View or message key |`, one row per message the user can get, confirmations \
 included. The text the user sees is in `functional-spec.md`, not here.
@@ -2235,7 +2254,11 @@ feature's package in it.
    - The public API: Java interfaces and DTOs, with the behaviour and errors of each method, citing the FR, BR and \
 MSG ids of `functional-spec.md` it implements. Callers outside the domain use only this API.
    - "Errors": a table `| errorCode | HTTP status | MSG id | When |`, one row per error of `openapi.yaml`, each \
-mapped to the error message users see today (MSG id). Confirmations and warnings that aren't errors have no row: \
+mapped to the error message users see today (MSG id). A rule the UI enforces on a field the API receives (allocated \
+to the domain: see the allocation's rule 1) is enforced by the API too: give the field its constraint in \
+`openapi.yaml`'s request schema where the rule can be expressed there (required, maxLength, pattern, minimum, enum), \
+and the rule a 400 VAL row here with the UI's MSG id, its When citing the BR id; the public API method names it \
+among the errors it raises. Confirmations and warnings that aren't errors have no row: \
 they follow from a successful response. The later steps test and map errors through this table; no new message \
 text is designed.
    - "Functional allocation": a table `| Id | Owner | Where |`, listing every FR, BR and MSG id of \

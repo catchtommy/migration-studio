@@ -122,6 +122,36 @@ def test_checked_against_the_dependencies_and_the_specification(tmp_path):
     assert any("FR-002 of functional-spec.md not allocated" in p for p in problems)
 
 
+AS_IS_UI = """# AS-IS
+## Rule enforcement
+| BR id | Enforced in | Code location | Condition as implemented | What the code does | Fields (sent to the server?) |
+|---|---|---|---|---|---|
+| BR-001 | UI | bank.jsp:12 | IBAN checksum | shows MSG-01 | iban: sent as request parameter iban |
+"""
+
+
+def test_a_ui_validation_of_a_field_the_server_receives_is_migrated(tmp_path):
+    ui_only = _bad(ALLOCATION, "    requirements: [FR-001, BR-001]\n    placement: domain\n    owner: client\n",
+                   "    requirements: [FR-001]\n    placement: domain\n    owner: client\n") + """  - id: F3
+    name: Check the IBAN on the page
+    requirements: [BR-001]
+    placement: ui-unchanged
+    reason: Checked in the JSP
+"""
+    _write(tmp_path, **{cs.DOMAIN_DEPENDENCIES_FILE: DEPENDENCIES, fs.SPEC_FILE: SPEC, fs.AS_IS_FILE: AS_IS_UI,
+                        cs.FUNCTIONAL_ALLOCATION_FILE: ui_only})
+    problems = cs.validate_outputs(tmp_path, {cs.FUNCTIONAL_ALLOCATION_FILE})
+    assert [p for p in problems if "functionality F3: BR-001 validate(s) a field the page sends" in p]
+
+    # with the field not sent, the page's check is the page's own
+    _write(tmp_path, **{fs.AS_IS_FILE: AS_IS_UI.replace("sent as request parameter iban", "not sent")})
+    assert cs.validate_outputs(tmp_path, {cs.FUNCTIONAL_ALLOCATION_FILE}) == []
+
+    # placed with the domain, the service enforces it
+    _write(tmp_path, **{fs.AS_IS_FILE: AS_IS_UI, cs.FUNCTIONAL_ALLOCATION_FILE: ALLOCATION})
+    assert cs.validate_outputs(tmp_path, {cs.FUNCTIONAL_ALLOCATION_FILE}) == []
+
+
 def test_another_domains_event_handler_names_what_does_the_work_at_monolith(tmp_path):
     """At monolith the event is published in-process only: without delegates_to nothing would do the work."""
     unnamed = _bad(ALLOCATION, '      delegates_to: ["com.acme.loan.LoanNoteService#addNote"]\n', "")

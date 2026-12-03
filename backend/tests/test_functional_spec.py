@@ -671,3 +671,31 @@ def test_a_large_feature_can_have_more_than_99_messages():
     scenarios = SCENARIOS.replace("MSG-01", "MSG-100")
     assert fs.analysis_problems(as_is, spec, scenarios) == []
     assert fs.spec_ids(spec)["MSG"] == ["MSG-100"]
+
+
+def test_rule_enforcement_says_whether_a_ui_rule_s_field_is_sent():
+    as_is = """## Rule enforcement
+| BR id | Enforced in | Code location | Condition as implemented | What the code does | Fields (sent to the server?) |
+|---|---|---|---|---|---|
+| BR-001 | UI | a.jsp:1 | amount > 0 | alert | amount: sent as request parameter amount |
+| BR-002 | UI | a.jsp:2 | emails match | alert | confirmEmail: not sent |
+| BR-003 | server | A.java:3 | limit | throws | - |
+| BR-004 | UI | a.jsp:4 | iban | alert | iban: not sent; email: sent as JSON field email |
+| BR-005 | UI | a.jsp:5 | date | alert |
+"""
+    assert fs.ui_rules_on_sent_fields(as_is) == ["BR-001", "BR-004"]
+    problems = fs.analysis_problems(as_is, SPEC, None)
+    assert any("BR-005 enforced in the UI, but the Fields column doesn't say" in p for p in problems)
+    assert not any("BR-002" in p and "Fields column" in p for p in problems)
+
+
+@pytest.mark.parametrize("cell,sent", [
+    ("amount: sent as request parameter amount", True), ("yes", True), ("Yes: amount", True),
+    ("amount: submitted as parameter amount", True), ("amount: sent, currency: not sent", True),
+    ("iban: not sent; email: sent as JSON field email", True),
+    ("no", False), ("Not sent", False), ("amount: never sent", False), ("amount: isn't sent", False),
+    ("amount: not  sent", False), ("amount: unsent", False), ("-", False), ("a: not sent; b: not sent", False),
+    ("", None), ("amount", None),
+])
+def test_a_fields_cell_says_whether_the_page_sends_a_field(cell, sent):
+    assert fs.fields_sent(cell) is sent

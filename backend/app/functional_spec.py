@@ -163,16 +163,46 @@ def _messages_section(as_is: str) -> list[str] | None:
     return next((s for title in MESSAGES_SECTIONS if (s := _section(as_is, title)) is not None), None)
 
 
+FIELDS_COLUMN = 5  # Rule enforcement's "Fields (sent to the server?)"
+_NOT_SENT = re.compile(r"\b(?:not|never|no|isn'?t|aren'?t|unsent|client[- ]only|page[- ]only)\b", re.IGNORECASE)
+_SENT = re.compile(r"\b(?:sent|yes|submitted|posted|passed)\b", re.IGNORECASE)
+
+
+def fields_sent(cell: str) -> bool | None:
+    """Whether a "Fields (sent to the server?)" cell says a field the rule checks is submitted to the server: True when
+    one is (`amount: sent as request parameter amount`, `yes`), False when none is (`confirmEmail: not sent`, `no`, or
+    `-` for a rule on no field), None when it doesn't say (empty, or no field's entry says either way)."""
+    cell = cell.strip()
+    if cell in ("-", "–", "n/a", "N/A", "none", "None"):
+        return False
+    answers = []
+    for part in re.split(r"[;,\n]|<br\s*/?>", cell):
+        if _NOT_SENT.search(part):
+            answers.append(False)
+        elif _SENT.search(part):
+            answers.append(True)
+    return any(answers) if answers else None
+
+
 def _enforcement(as_is: str) -> dict[str, dict]:
-    """as-is.md's rule enforcement and message rows: id -> {"where": "ui" | "server" | ""}. Only a rule's row says
-    where it is enforced (its second column); a message's second column is something else (its kind)."""
+    """as-is.md's rule enforcement and message rows: id -> {"where": "ui" | "server" | "", "sent": bool | None}. Only
+    a rule's row says where it is enforced (its second column) and whether a field it checks is submitted to the server
+    (its sixth: None when the row doesn't say); a message's second column is something else (its kind)."""
     out = {}
     for id_, cells in _row_ids(_section(as_is, "rule enforcement") or []):
         where = cells[1].lower() if len(cells) > 1 else ""
-        out[id_] = {"where": "ui" if where.startswith("ui") else "server" if "server" in where else ""}
+        fields = cells[FIELDS_COLUMN].strip() if len(cells) > FIELDS_COLUMN else ""
+        out[id_] = {"where": "ui" if where.startswith("ui") else "server" if "server" in where else "",
+                    "sent": fields_sent(fields)}
     for id_, _cells in _row_ids(_messages_section(as_is) or []):
         out.setdefault(id_, {"where": ""})
     return out
+
+
+def ui_rules_on_sent_fields(as_is: str) -> list[str]:
+    """The business rules as-is.md says only the UI enforces, on a field the page sends to the server: once migrated,
+    the service receives that field, so it enforces them too."""
+    return sorted(i for i, e in _enforcement(as_is).items() if kind(i) == "BR" and e["where"] == "ui" and e["sent"])
 
 
 def analysis_problems(as_is: str | None, spec: str | None, scenario_text: str | None) -> list[str]:
@@ -204,6 +234,12 @@ def analysis_problems(as_is: str | None, spec: str | None, scenario_text: str | 
             problems.append(f"{AS_IS_FILE}: no \"Messages\" section (a table of every MSG id, errors, warnings and "
                             "confirmations, with where it is produced; write \"None\" when there is none)")
         enforced = _enforcement(as_is)
+        unsaid = sorted(i for i, e in enforced.items() if kind(i) == "BR" and e["where"] == "ui" and e["sent"] is None)
+        if unsaid:
+            problems.append(f"{AS_IS_FILE}'s Rule enforcement: {', '.join(unsaid[:20])} enforced in the UI, but the "
+                            "Fields column doesn't say whether the page sends the field to the server: name each field "
+                            "the rule checks, `sent` or `not sent`, separated by `;` (`amount: sent as request "
+                            "parameter amount; confirmEmail: not sent`), or `-` for a rule on no field")
         for k, section in (("BR", 6), ("MSG", 9)):
             in_spec, in_as_is = set(defined[k]), {i for i in enforced if kind(i) == k}
             if in_as_is - in_spec:

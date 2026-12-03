@@ -46,7 +46,8 @@ PREVIOUS_DEFAULT_HASHES: dict[str, set[str]] = {
     "analysis": {"3d4da07082efce79eadd4722ac6b87d06f1a693f065d91ca25a4aba244bbcf3d",
         "61ee61d1db291676aa9b418f002bd333c12ce77af995f975529a3cc5f411618c",
         "46f1c3485d5d38e5e5d88936028c3c040f34d3db2db8d1cabe158286713aae95",
-                 "d2a9bf9051ad9e47669594a1ca6d46cc857c088b676d872fe3659f5a7581316e"},
+                 "d2a9bf9051ad9e47669594a1ca6d46cc857c088b676d872fe3659f5a7581316e",
+        "7b179eec6b551dfe5b04a5dbf57eb8dcf96a20891332f29e1b994eb8898ab2fc"},
     "domain_features": {"ce6ec2b4e1024f516af9bd2cc7be776b3add71b7441049e21609c328f5655a8f",
         "8d67a2c959d7590b0cdb369d65fe4265fc4a0291a8cc85fc1c00446eeb524e1f"},
     "boundary_design": {"0afe5047252464458ead3aac6b867502a91e1e62835dd59b7b7dcec8fbc8200d",
@@ -162,7 +163,8 @@ PREVIOUS_DEFAULT_HASHES: dict[str, set[str]] = {
         "991b17db193a33d5329c3b2957f6fb182c7f9b557f25d48d97977435a74fb199",
                          "20369f074da4f5870c38bdea7c129dc92217a37a182b7e3dba3c983e3a226a09",
                          "c3a678317498d3b0682c70f3a3b41727037b401f23c54713108a735babbd28fa",
-                         "8d67e4fd44f4bce07fa5d8aa0d6658c52c4bb703100914bc538267e060258dac"},
+                         "8d67e4fd44f4bce07fa5d8aa0d6658c52c4bb703100914bc538267e060258dac",
+        "e25cf642ebf58c90b31efb45185dc7e85d00e4d6d7a003d50232b33c75447790"},
     "monolith_integration": {"cc1db63c28cf8496c03081e521cd0ea3102ec1e375f5265060a0940575d31ebb", "b5aac4030a9aee5307f4d8ac17866b2a25517962e09ae1be67c6b3baaf8f23ae",  # defaults of commits 6ab0db8 / 1bddc72 and earlier
         "5bc76089ab268f53fff05ec6f0123a72908f3ecabfd8bfb91a7842166fbc1ac6",  # v37, before the entry-point and handler names were spelled out
         "00946d501dc1074cd5db3e24cc07d23fe060ca16b87610ca6c2661515dd60ab8",
@@ -212,7 +214,8 @@ PREVIOUS_DEFAULT_HASHES: dict[str, set[str]] = {
         "da774e69420c666793587dc7f0e433e7a06e56c3f3ca5bf203e672cc98a53739",
                         "3082df6c03384325fd257008848ad68ee4420b1bbf92388e51f2901161690271",
                         "743bc9a9ae037dfc1937361e27759cb314ed783883b5587b354889ce3a5511a6",  # before the audit documents (DDA)
-                        "422e966daa12df90c3ff68f64e6462df2e4d96fcab7bf768b4a2e25b1995e435"},  # before the DDAs' code changes
+                        "422e966daa12df90c3ff68f64e6462df2e4d96fcab7bf768b4a2e25b1995e435",
+        "6166d431f6c3f5f96406852f81da2f2e18e827411b8ad245c91ff02ff3208336"},  # before the DDAs' code changes
     "service_tests": {"92748bd2b1cb6f490d603714dc95bd9067baead0f79409ac43927cf7a1f81149"},
     "modernise_and_test": {"b03b62d6f6e2e2d003169e95cf1fb52c1d1a108cc6057cb18fa454fa95cb6f93",
         "e7bc5c0262d9b6c238b365b12635a74126853cd5da96ed091f23201cc2a28a73",
@@ -227,7 +230,7 @@ PREVIOUS_DEFAULT_HASHES: dict[str, set[str]] = {
 }
 # Built-ins whose step now needs more turns than before: an upgrade raises (never lowers) their limit.
 MORE_TURNS = {"modular_monolith", "microservice_scaffold", "modulith_design"}  # v40: the DDAs read the code
-UPGRADE_MARKER = "_upgraded_builtin_defaults_v40"  # v37-38: the integration and event-handler modules; v39: the audit documents (DDA); v40: their code changes
+UPGRADE_MARKER = "_upgraded_builtin_defaults_v41"  # v37-38: the integration and event-handler modules; v39: the audit documents (DDA); v40: their code changes; v41: UI validations of fields the server receives
 GUARDRAILS_MARKER = "_builtin_guardrails_v1"  # built-ins got their guardrail tools and checks (_add_guardrails)
 GUARDRAILS_MOVED_MARKER = "_guardrails_moved_to_agents"  # global and project guardrails became agents' own
 GUARDRAILS_OUT_MARKER = "_guardrails_out_of_instructions"  # built-ins' guardrails moved from instructions to Guardrails
