@@ -1,13 +1,22 @@
 """contracts/codebrain/v1 over HTTP, plus repository registration (an admin's, not the Studio's)."""
 
 import hmac
+from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 
 from codebrain import config, indexer, query, view
 
-app = FastAPI(title="Code Brain", version="1.0.0")
+
+
+@asynccontextmanager
+async def _lifespan(_app):
+    query.warm_all()  # the whole-graph answers of every indexed project, in the background after a restart
+    yield
+
+
+app = FastAPI(title="Code Brain", version="1.0.0", lifespan=_lifespan)
 
 
 def authorised(authorization: str | None = Header(default=None)) -> None:

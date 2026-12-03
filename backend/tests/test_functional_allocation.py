@@ -751,3 +751,8 @@ def test_a_standard_design_gives_its_event_handlers_the_same_rules(tmp_path):
     assert cs.event_handler_decision_problems(out) == []
     assert any("X2 needs an event_handler" in p
                for p in cs.event_handler_decision_problems(_with_entry_points(_lean_design(tmp_path, NAMED))))
+
+
+def test_the_ui_validation_check_runs_without_a_functional_specification(tmp_path):
+    _write(tmp_path, **{cs.DOMAIN_DEPENDENCIES_FILE: DEPENDENCIES, cs.FUNCTIONAL_ALLOCATION_FILE: ALLOCATION})
+    assert cs.validate_outputs(tmp_path, {cs.FUNCTIONAL_ALLOCATION_FILE}) == []

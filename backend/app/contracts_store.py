@@ -408,7 +408,7 @@ def _functional_allocation_problems(output_dir: Path, allocation: dict) -> list[
         unknown = sorted(r for r in given if r not in everything)
         if unknown:
             problems.append(f"{where}: requirements {', '.join(unknown[:20])} are not defined in {fs.SPEC_FILE}")
-        as_is = output_dir / fs.AS_IS_FILE
+    as_is = output_dir / fs.AS_IS_FILE
     if as_is.is_file():  # a UI validation of a field the server receives: the migrated service enforces it too
         sent = set(fs.ui_rules_on_sent_fields(as_is.read_text(encoding="utf-8")))
         for i in items:
@@ -1570,6 +1570,7 @@ def _validated(output_dir: Path, linked: list[dict]):
             problems += _linked_contracts_problems(output_dir, parsed)
             problems += [f"{LINKED_CONTRACTS_FILE}: spec file {c['spec']} for contract {c['key']} does not exist"
                          for c in parsed if c.get("spec") and not (output_dir / c["spec"]).is_file()]
+            problems += _event_spec_problems(output_dir, parsed, LINKED_CONTRACTS_FILE)
         if name == FUNCTIONAL_ALLOCATION_FILE:
             problems += _functional_allocation_problems(output_dir, parsed)
         if name == DOMAIN_DESIGN_FILE:
@@ -1586,7 +1587,21 @@ def _validated(output_dir: Path, linked: list[dict]):
             for c in parsed["contracts"]:
                 if c.get("spec") and not (output_dir / c["spec"]).is_file():
                     problems.append(f"{DECISIONS_FILE}: spec file {c['spec']} for contract {c['key']} does not exist")
+            problems += _event_spec_problems(output_dir, parsed["contracts"], DECISIONS_FILE)
         yield name, problems
+
+
+def _event_spec_problems(output_dir: Path, contracts: list[dict], where: str) -> list[str]:
+    """The AsyncAPI specs of the event contracts this step defines (not those it reuses) against the event format:
+    the CloudEvents envelope, encrypted as a whole when the payload has PI (app/event_specs.py)."""
+    from app import event_specs
+
+    out = []
+    for c in contracts:
+        spec = output_dir / str(c.get("spec") or "")
+        if c.get("kind") == "event" and not c.get("reuse") and c.get("spec") and spec.is_file():
+            out += event_specs.problems(spec, f"{where}: event {c['key']}")
+    return out
 
 
 def _latest_artifact(s, run_id: str, stages: list[str], name: str) -> Artifact | None:

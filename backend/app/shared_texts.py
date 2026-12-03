@@ -38,6 +38,7 @@ PREVIOUS_DEFAULT_HASHES: dict[str, set[str]] = {
     "allocation_rules": {"8ac449538e482f391e42546d5078290acbf4af943f3f8eb5dc407992d90081ef",
         "f873fd4c6e26e813a4cf13f25cedf107bd91c40ce23ee03e091bad2e3c1ee0f2"},  # before UI validations of sent fields
     "integration_rules": {"4b3eb1458b581abd4d48dbc3c1c691ffce3bcba4268a97f844490928070abbd7",
+        "835475500c9f680f36336258b87b231a71faa9572ac6e1eff8f10acf4f5d1d93",  # before the event format was checked
         "3a65aa3ed922d16d5d437fd942b68cc26125ff293036b873b62c9225391c2df0"},
     "decisions_format": {"6992265d5c7b2d7b3389dd833e2e04077b07e3fc43cf859d3225d99bbf65a30d"},
     "linked_domain_contracts_format": {"449c303fdb95085052a5d92fe104629ae7c1ee979953a7d0efe0fc8643839317"},

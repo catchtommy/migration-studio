@@ -376,12 +376,24 @@ components:
     {op}Completed:
       name: {op}Completed
       title: {ctx.operation} completed
+      contentType: application/cloudevents+json
       payload:
         type: object
-        required: [id, occurredAt]
+        required: [specversion, id, type, source, subject, time, encrypteddata, data]
         properties:
-          id: {{type: string, description: Identifier of the {ctx.domain} record}}
-          occurredAt: {{type: string, format: date-time}}
+          specversion: {{type: string, const: "1.0"}}
+          id: {{type: string, format: uuid}}
+          type: {{type: string, const: {event}.v1}}
+          source: {{type: string, const: systems/iprompt}}
+          subject: {{type: string, description: "{ctx.domain}/<id of the record>"}}
+          time: {{type: string, format: date-time}}
+          encrypteddata: {{type: object, maxProperties: 0, description: No customer PI in the payload}}
+          data:
+            type: object
+            required: [id, occurredAt]
+            properties:
+              id: {{type: string, description: Identifier of the {ctx.domain} record}}
+              occurredAt: {{type: string, format: date-time}}
 """
     written = []
     for name, content in files.items():
@@ -668,15 +680,50 @@ components:
 """
 
 
+def _envelope(type_: str, subject: str, data: str) -> str:
+    """The CloudEvents envelope of the integration rules as a message payload (app/event_specs.py), `data` and
+    `encrypteddata` given as YAML lines indented for its properties."""
+    return f"""      payload:
+        type: object
+        required: [specversion, id, type, source, subject, time, encrypteddata, data]
+        properties:
+          specversion: {{type: string, const: "1.0"}}
+          id: {{type: string, format: uuid}}
+          type: {{type: string, const: {type_}}}
+          source: {{type: string, const: systems/iprompt}}
+          subject: {{type: string, description: "{subject}"}}
+          time: {{type: string, format: date-time}}
+{data}"""
+
+
 def sample_asyncapi(title: str, domain: str, operation: str) -> str:
-    """A small but complete AsyncAPI 3.0 document: two events the domain publishes and a command it consumes."""
+    """A small but complete AsyncAPI 3.0 document in the event format of the integration rules: an event without
+    customer PI (format 2: the payload in `data`), one with PI (format 1: the payload encrypted as one JWE), and a
+    command the domain consumes."""
     name = _ident(operation)
+    plain = f"""          encrypteddata: {{type: object, maxProperties: 0, description: No customer PI in the payload}}
+          data: {{$ref: '#/components/schemas/{name}Event'}}"""
+    encrypted = f"""          encrypteddata:
+            type: object
+            required: [format, serialization, alg, enc, kid, contentType, data]
+            properties:
+              format: {{type: string, const: jwe}}
+              serialization: {{type: string, const: compact}}
+              alg: {{type: string, const: RSA-OAEP-256}}
+              enc: {{type: string, const: A256GCM}}
+              kid: {{type: string, description: Id of the consumers' public key the publisher encrypts with}}
+              contentType: {{type: string, const: application/json}}
+              data:
+                type: string
+                description: JWE compact serialization of the payload JSON
+                x-plaintext: {{$ref: '#/components/schemas/{name}ContactEvent'}}
+          data: {{type: object, maxProperties: 0, description: The payload is only in encrypteddata}}"""
     return f"""asyncapi: 3.0.0
 info:
   title: "{title}"
   version: "1.0.0"
   description: Events {domain} publishes for {operation}, and the command it handles. Sample written by the stub agent.
-defaultContentType: application/json
+defaultContentType: application/cloudevents+json
 servers:
   azure:
     host: mycompany-migration.servicebus.windows.net
@@ -687,55 +734,62 @@ channels:
     address: {domain}-events
     description: Topic for everything {domain} publishes
     messages:
-      {name}Started: {{$ref: '#/components/messages/{name}Started'}}
       {name}Completed: {{$ref: '#/components/messages/{name}Completed'}}
+      {name}ContactChanged: {{$ref: '#/components/messages/{name}ContactChanged'}}
   {domain}Commands:
     address: {domain}-commands
     description: Queue of commands {domain} handles (saga steps)
     messages:
       Cancel{name}: {{$ref: '#/components/messages/Cancel{name}'}}
 operations:
-  publish{name}Started:
-    action: send
-    channel: {{$ref: '#/channels/{domain}Events'}}
-    messages: [{{$ref: '#/channels/{domain}Events/messages/{name}Started'}}]
   publish{name}Completed:
     action: send
     channel: {{$ref: '#/channels/{domain}Events'}}
     messages: [{{$ref: '#/channels/{domain}Events/messages/{name}Completed'}}]
+  publish{name}ContactChanged:
+    action: send
+    channel: {{$ref: '#/channels/{domain}Events'}}
+    messages: [{{$ref: '#/channels/{domain}Events/messages/{name}ContactChanged'}}]
   handleCancel{name}:
     action: receive
     channel: {{$ref: '#/channels/{domain}Commands'}}
     messages: [{{$ref: '#/channels/{domain}Commands/messages/Cancel{name}'}}]
 components:
   messages:
-    {name}Started:
-      name: {name}Started
-      title: {operation} started
-      payload: {{$ref: '#/components/schemas/{name}Event'}}
     {name}Completed:
       name: {name}Completed
-      title: {operation} completed
-      payload: {{$ref: '#/components/schemas/{name}Event'}}
-      examples:
-        - payload: {{eventId: "6f1c2b0e", recordId: "R-1001", occurredAt: "2026-01-31T09:30:00Z"}}
+      title: {operation} completed (no PI)
+{_envelope(f"com.mycompany.{domain}.{operation}-completed.v1", f"{domain}/<recordId>", plain)}
+    {name}ContactChanged:
+      name: {name}ContactChanged
+      title: {operation} contact changed (PI, encrypted)
+{_envelope(f"com.mycompany.{domain}.{operation}-contact-changed.v1", f"{domain}/<recordId>", encrypted)}
     Cancel{name}:
       name: Cancel{name}
       title: Cancel {operation}
-      payload:
-        type: object
-        required: [recordId, reason]
-        properties:
-          recordId: {{type: string}}
-          reason: {{type: string}}
+{_envelope(f"com.mycompany.{domain}.cancel-{operation}.v1", f"{domain}/<recordId>",
+           f"""          encrypteddata: {{type: object, maxProperties: 0}}
+          data: {{$ref: '#/components/schemas/Cancel{name}'}}""")}
   schemas:
     {name}Event:
       type: object
-      required: [eventId, recordId, occurredAt]
+      required: [recordId, occurredAt]
       properties:
-        eventId: {{type: string, description: Unique per event, for idempotent consumers}}
         recordId: {{type: string, description: The {domain} record concerned}}
         occurredAt: {{type: string, format: date-time}}
+    {name}ContactEvent:
+      type: object
+      required: [customerRef, email]
+      properties:
+        customerRef: {{type: string, x-pii: false, description: Internal reference, not PI}}
+        email: {{type: string, format: email, x-pii: true}}
+        phoneNumber: {{type: string, x-pii: true}}
+    Cancel{name}:
+      type: object
+      required: [recordId, reason]
+      properties:
+        recordId: {{type: string}}
+        reason: {{type: string}}
 """
 
 

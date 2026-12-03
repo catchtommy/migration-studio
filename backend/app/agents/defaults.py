@@ -546,7 +546,15 @@ national or tax id. Internal references (e.g. `customerRef`, `authsignatoryRef`)
 PI never goes anywhere else in plain text: not in `subject`, `type`, the Service Bus message properties or \
 SessionId, nor in logs. Never drop or reshape a field to avoid encrypting: the payload carries what the consumers \
 need. In each event's AsyncAPI spec, the message is this envelope, with the payload schema given in full (for an \
-encrypted event, as the plaintext of `encrypteddata.data`) and every PI field marked `x-pii: true`. In the design \
+encrypted event, as the plaintext of `encrypteddata.data`) and every PI field marked `x-pii: true`. Checked, so \
+write it this way: an AsyncAPI 3 document whose message `payload` is an object that requires all eight attributes, \
+with `specversion` (`const: "1.0"`), `source` (`const: systems/iprompt`) and `type` (`const:` the versioned type) \
+as consts; for a payload WITH PI, `encrypteddata` an object of `format`, `serialization`, `alg`, `enc` and \
+`contentType` (each a `const` of the value above), `kid` and `data` (a string whose `x-plaintext` is the plaintext \
+payload's schema in full), and `data` `{type: object, maxProperties: 0}`; for a payload WITHOUT PI, `encrypteddata` \
+`{type: object, maxProperties: 0}` and `data` the payload's schema. A field whose name looks like PI (email, phone, \
+address, bank account, date of birth and the like) is marked `x-pii: true`, or `x-pii: false` when it isn't a \
+customer's PI (an office address, a system email). In the design \
 document, list per event: PI yes or no, the PI fields, and the `kid` with where the publisher gets the public key and \
 each consumer the private key; where the code and the approved documents can't say which key, make it an open \
 decision for the reviewer."""

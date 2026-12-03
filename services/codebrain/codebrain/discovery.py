@@ -12,7 +12,7 @@ from collections import Counter, defaultdict
 from sqlalchemy import select
 
 from codebrain.db import Node, session
-from codebrain.query import TYPES, _entry, _graphs, _result, _slice
+from codebrain.query import TYPES, _chunks, _entry, _graphs, _result, _slice, once
 
 ENTRY_KINDS = ("endpoint", "job")
 LINKS = ("calls", "injects", "instantiates")
@@ -54,9 +54,8 @@ def code_map(project: str, sha: str | None = None) -> dict:
                            packages=[], tables=[])
         g = graphs[0]
         key = (project, g.repo.repo_id, g.snap.sha, str(g.snap.finished_at))  # re-indexed: new ids
-        if key not in _maps:
-            _maps[key] = _code_map(g)
-        return {k: v for k, v in {**_maps[key], "message": note}.items() if not k.startswith("_")}
+        found = once(_maps, key, lambda: _code_map(g))
+        return {k: v for k, v in {**found, "message": note}.items() if not k.startswith("_")}
 
 
 def _code_map(g) -> dict:
@@ -391,9 +390,7 @@ def drift(project: str, sha: str | None = None) -> dict:
                                   "the approved domains", **_EMPTY)
         g = graphs[0]
         key = (project, g.repo.repo_id, g.snap.sha, str(g.snap.finished_at), tuple(anchors))
-        if key not in _drift:
-            _drift[key] = _measure(g, anchors)
-        return _result(True, note, g.snap.sha, **_drift[key])
+        return _result(True, note, g.snap.sha, **once(_drift, key, lambda: _measure(g, anchors)))
 
 
 _EMPTY = {"unowned_packages": [], "unowned_tables": [], "broken_entry_points": [], "uncovered_entry_points": [],
@@ -447,10 +444,11 @@ def _measure(g, anchors: list[tuple[str, str, str, str]]) -> dict:
         by_class[(h.attrs or {}).get("class", "")].append(eid)
     covered: set[int] = set()
     broken = []
+    matched = g.match_many(v for k, _, _, v in anchors if k == "entry_point")
     for kind, domain, feature, value in anchors:
         if kind != "entry_point":
             continue
-        found = g.match(value)
+        found = matched[value]
         if not found:
             broken.append({"key": f"entry:{domain}/{feature}:{value}", "domain": domain, "feature": feature,
                            "value": value})
@@ -536,9 +534,7 @@ def cluster_members(project: str, clusters: list[str], sha: str | None = None) -
         if sha and g.snap.sha != sha:
             return _result(False, f"{sha[:10]} isn't indexed any more: its cluster ids can't be read", members={})
         key = (project, g.repo.repo_id, g.snap.sha, str(g.snap.finished_at))
-        if key not in _maps:
-            _maps[key] = _code_map(g)
-        members = _maps[key].get("_members") or {}
+        members = once(_maps, key, lambda: _code_map(g)).get("_members") or {}
         out = {}
         for c in clusters:
             units = (members.get(c) or {}).get("units") or []
@@ -561,16 +557,23 @@ def owners(project: str, refs: list[str], sha: str | None = None) -> dict:
         from codebrain.db import Manifest
 
         out: dict[str, dict] = {}
-        for ref in refs[:500]:
-            path, _, line = ref.strip().partition(":")
-            path = path.lstrip("/")
-            blob = s.execute(select(Manifest.blob_sha).where(Manifest.snapshot_id == g.snap.id,
-                                                             Manifest.path == path)).scalar()
+        asked = [(ref, *ref.strip().partition(":")[::2]) for ref in refs[:500]]
+        paths = {path.lstrip("/") for _, path, _ in asked}
+        blob_of: dict[str, str] = {}
+        for chunk in _chunks(paths):  # a few queries for all of them, not two per reference
+            blob_of.update(dict(s.execute(select(Manifest.path, Manifest.blob_sha).where(
+                Manifest.snapshot_id == g.snap.id, Manifest.path.in_(chunk))).all()))
+        code_of: dict[str, list] = defaultdict(list)
+        for chunk in _chunks(set(blob_of.values())):
+            for n in s.execute(select(Node).where(Node.blob_sha.in_(chunk), Node.kind.in_(("method", *TYPES)))).scalars():
+                code_of[n.blob_sha].append(n)
+        g.prefetch([n for ns in code_of.values() for n in ns])
+        for ref, path, line in asked:
+            blob = blob_of.get(path.lstrip("/"))
             if blob is None:
                 out[ref] = {"domain": None, "code": None, "found": False}
                 continue
-            nodes = list(s.execute(select(Node).where(Node.blob_sha == blob,
-                                                      Node.kind.in_(("method", *TYPES)))).scalars())
+            nodes = code_of.get(blob, [])
             at = int(line) if line.strip().isdigit() else None
             around = [n for n in nodes if at is not None and n.kind == "method" and n.start_line and n.end_line
                       and n.start_line <= at <= n.end_line]

@@ -179,3 +179,29 @@ def test_code_facts_are_cut_to_the_limit(http_project):
     Stub.answers[("GET", "/v1/features/loan/create%20loan/context")] = (200, {**PACK, "facts": many})
     text = code_facts_brief(_ctx("analysis")[0])
     assert len(text) < LIMIT + 200 and text.endswith("search the code for what you don't find above.)")
+
+
+def test_a_slow_answer_says_how_long_it_waited_and_whole_graph_calls_wait_longer(monkeypatch):
+    import urllib.request
+
+    from app.codebrain import http
+
+    waited = []
+
+    def slow(request, timeout):
+        waited.append((request.full_url.split("?")[0].split("/v1/", 1)[1], timeout))
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(urllib.request, "urlopen", slow)
+    brain = HttpCodeBrain("http://codebrain.invalid")
+    answer = brain.domain_map("p")
+    assert not answer.available and "no answer within 120 s" in answer.message
+    assert "try again shortly" in answer.message
+    brain.drift("p")
+    brain.resolve("p", ["LoanService"])
+    brain.owners("p", ["src/A.java:3"])
+    brain.search("p", "loan")
+    brain.status("p")
+    assert dict(waited) == {"domain-map": http.COVERAGE_TIMEOUT_SECONDS, "discovery/drift": http.COVERAGE_TIMEOUT_SECONDS,
+                            "resolve": http.COVERAGE_TIMEOUT_SECONDS, "owners": http.COVERAGE_TIMEOUT_SECONDS,
+                            "search": http.VIEW_TIMEOUT_SECONDS, "status": http.TIMEOUT_SECONDS}

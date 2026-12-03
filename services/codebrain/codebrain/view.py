@@ -11,8 +11,8 @@ from pathlib import Path
 from sqlalchemy import func, or_, select
 
 from codebrain import gitsrc
-from codebrain.db import Anchor, Edge, Manifest, Node, Repo, Snapshot, session
-from codebrain.query import TYPES, _anchors, _entry, _Graph, _graphs, _result, _slice
+from codebrain.db import Anchor, DomainState, Edge, Manifest, Node, Repo, Snapshot, session
+from codebrain.query import TYPES, _anchors, _entry, _Graph, _graphs, _result, _slice, once
 
 ALL_KINDS = ("calls", "routes_to", "executes", "reads", "writes", "renders", "links_to", "includes", "injects",
              "instantiates", "extends", "implements", "depends_on")
@@ -133,8 +133,7 @@ def subgraph(project: str, domain: str, key: str, sha: str | None = None) -> dic
         out_nodes, out_edges, missing = [], [], []
         for g in graphs:
             starts = []
-            for v in values:
-                found = g.match(v)
+            for v, found in g.match_many(values).items():
                 starts += found
                 if not found:
                     missing.append(v)
@@ -228,9 +227,13 @@ def diff(project: str, repo: str, sha_a: str, sha_b: str) -> dict:
                        changed=changed)
 
 
+_maps: dict[tuple, dict] = {}  # (project, each repository's commit, the domains' anchors and states) -> its map
+
+
 def domain_map(project: str) -> dict:
     """The domains with how much of their code is still legacy, carved into their module, or in their service, and
-    what crosses between them: calls from one domain's code into another's, and tables several use."""
+    what crosses between them: calls from one domain's code into another's, and tables several use. Worked out once
+    per commit and set of anchors (the whole graph is read): the same answer until a sync or a registration."""
     with session() as s:
         anchors = list(s.execute(select(Anchor).where(Anchor.project == project, Anchor.feature.is_(None),
                                                       Anchor.kind.in_(("package", "class", "method",
@@ -238,46 +241,60 @@ def domain_map(project: str) -> dict:
         if not anchors:
             return _result(False, "No domains are registered: connect the project's domains first", domains=[],
                            links=[], tables=[])
-        prefixes = sorted(((a.value, a.domain, a.kind) for a in anchors), key=lambda p: -len(p[0]))
-        counts: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
-        links: dict[tuple[str, str], int] = defaultdict(int)
-        table_users: dict[str, set[str]] = defaultdict(set)
-        sha = None
-        for g in _all_graphs(s, project):
-            sha = sha or g.snap.sha
-            if g.repo.role == "service":
-                if g.repo.domain:
-                    counts[g.repo.domain]["service"] += len(g.nodes(Node.kind == "endpoint"))
+        graphs = _all_graphs(s, project)
+        owners = sorted((a.kind, a.domain or "", a.value) for a in s.execute(select(Anchor).where(
+            Anchor.project == project, Anchor.feature.is_(None))).scalars())
+        states = sorted((d.domain, d.module or "") for d in s.execute(
+            select(DomainState).where(DomainState.project == project)).scalars())
+        key = (project, tuple((g.repo.repo_id, g.snap.sha, str(g.snap.finished_at)) for g in graphs),
+               tuple(owners), tuple(states))
+        return once(_maps, key, lambda: _domain_map(anchors, graphs))
+
+
+def _domain_map(anchors, graphs) -> dict:
+    """domain_map's answer, worked out from the graph (inside the request's session)."""
+    prefixes = sorted(((a.value, a.domain, a.kind) for a in anchors), key=lambda p: -len(p[0]))
+    counts: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    links: dict[tuple[str, str], int] = defaultdict(int)
+    table_users: dict[str, set[str]] = defaultdict(set)
+    sha = None
+    for g in graphs:
+        sha = sha or g.snap.sha
+        if g.repo.role == "service":
+            if g.repo.domain:
+                counts[g.repo.domain]["service"] += len(g.nodes(Node.kind == "endpoint"))
+            continue
+        domain_of: dict[int, str] = {}
+        code_nodes = g.nodes(Node.kind.in_(("class", "interface", "enum", "method", "endpoint")))
+        g.prefetch(code_nodes)
+        for n in code_nodes:
+            domain = g.domain_of(n)  # module, then the owned method, class, longest package
+            if domain is None:
                 continue
-            domain_of: dict[int, str] = {}
-            code_nodes = g.nodes(Node.kind.in_(("class", "interface", "enum", "method", "endpoint")))
-            g.prefetch(code_nodes)
-            for n in code_nodes:
-                domain = g.domain_of(n)  # module, then the owned method, class, longest package
-                if domain is None:
-                    continue
-                domain_of[n.id] = domain
-                if n.kind in TYPES:
-                    counts[domain][g.lifecycle(n)] += 1
-            ids = list(domain_of)
-            for e in g.edges(ids, ("calls", "injects", "instantiates")):
-                a, b = domain_of.get(e.src), domain_of.get(e.dst)
-                if a and b and a != b:
-                    links[(a, b)] += 1
-            runs = defaultdict(set)  # sql node -> domains whose code runs it
-            for e in g.edges(ids, ("executes",)):
-                runs[e.dst].add(domain_of[e.src])
-            for e in g.edges(list(runs), ("reads", "writes")):
-                table = g.by_id([e.dst]).get(e.dst)
-                if table is not None:
-                    table_users[table.fqn] |= runs[e.src]
-        domains = sorted({d for _, d, _ in prefixes} | set(counts))
-        return _result(True, "", sha,
-                       domains=[{"key": d, "classes": dict(counts.get(d, {}))} for d in domains],
-                       links=[{"from": a, "to": b, "calls": n} for (a, b), n in sorted(links.items(),
-                                                                                       key=lambda kv: -kv[1])],
-                       tables=[{"table": t, "domains": sorted(ds)} for t, ds in sorted(table_users.items())
-                               if len(ds) > 1])
+            domain_of[n.id] = domain
+            if n.kind in TYPES:
+                counts[domain][g.lifecycle(n)] += 1
+        ids = list(domain_of)
+        for e in g.edges(ids, ("calls", "injects", "instantiates")):
+            a, b = domain_of.get(e.src), domain_of.get(e.dst)
+            if a and b and a != b:
+                links[(a, b)] += 1
+        runs = defaultdict(set)  # sql node -> domains whose code runs it
+        for e in g.edges(ids, ("executes",)):
+            runs[e.dst].add(domain_of[e.src])
+        touches = g.edges(list(runs), ("reads", "writes"))
+        tables = g.by_id({e.dst for e in touches})  # in a few queries, not one per edge
+        for e in touches:
+            table = tables.get(e.dst)
+            if table is not None:
+                table_users[table.fqn] |= runs[e.src]
+    domains = sorted({d for _, d, _ in prefixes} | set(counts))
+    return _result(True, "", sha,
+                   domains=[{"key": d, "classes": dict(counts.get(d, {}))} for d in domains],
+                   links=[{"from": a, "to": b, "calls": n} for (a, b), n in sorted(links.items(),
+                                                                                   key=lambda kv: -kv[1])],
+                   tables=[{"table": t, "domains": sorted(ds)} for t, ds in sorted(table_users.items())
+                           if len(ds) > 1])
 
 
 def source(project: str, ref: str) -> dict:
@@ -306,12 +323,20 @@ def resolve(project: str, names: list[str], sha: str | None = None) -> dict:
         if not graphs:
             return _result(False, "Nothing is indexed for this project yet", found={})
         found: dict[str, list[dict]] = {}
-        for name in dict.fromkeys(n.strip().strip("`") for n in names if n and n.strip()):
-            hits = []
-            for g in graphs:
-                try:
-                    hits += [_node(g, n) for n in g.match(name)[:5]]
-                except Exception:  # noqa: BLE001 - a name the matcher can't read: not found
-                    continue
-            found[name] = hits
+        wanted = list(dict.fromkeys(n.strip().strip("`") for n in names if n and n.strip()))
+        found = {name: [] for name in wanted}
+        for g in graphs:
+            try:
+                matched = g.match_many(wanted)  # the graph read once for all the names
+            except Exception:  # noqa: BLE001 - a name the matcher can't read: one by one, skipping those
+                matched = {}
+                for name in wanted:
+                    try:
+                        matched[name] = g.match(name)
+                    except Exception:  # noqa: BLE001 - not found
+                        matched[name] = []
+            hits = {name: ns[:5] for name, ns in matched.items()}
+            g.prefetch([n for ns in hits.values() for n in ns])
+            for name in wanted:
+                found[name] += [_node(g, n) for n in hits.get(name, [])]
         return _result(True, "", graphs[0].snap.sha, found=found)

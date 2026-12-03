@@ -204,6 +204,7 @@ def database(tmp_path, monkeypatch):
     url = os.environ.get("CODEBRAIN_TEST_DATABASE_URL")
     monkeypatch.setenv("CODEBRAIN_DATABASE_URL", url or f"sqlite:///{tmp_path / 'cb.db'}")
     monkeypatch.delenv("CODEBRAIN_TOKEN", raising=False)
+    monkeypatch.setenv("CODEBRAIN_WARM", "0")  # no background work between a test and the next one's database
     db.reset()
     if url:
         from sqlalchemy import text

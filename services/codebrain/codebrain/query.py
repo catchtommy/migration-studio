@@ -2,6 +2,7 @@
 else calls it, APIs that already exist in the migrated code, a step's task pack, and the domains' and features'
 anchors. Answers are plain dicts in the contract's shapes; every fact cites the file and lines it comes from."""
 
+import logging
 import threading
 from collections import defaultdict
 
@@ -11,6 +12,7 @@ from sqlalchemy.orm import Session
 from codebrain import indexer
 from codebrain.db import Anchor, DomainState, Edge, Manifest, Node, Repo, Snapshot, session
 
+log = logging.getLogger(__name__)
 CONTRACT_VERSION = "1.7.0"  # contracts/codebrain/v1/openapi.yaml, as this Code Brain answers it
 
 PROVIDER = "local"
@@ -234,6 +236,131 @@ class _Graph:
         return self.nodes(Node.kind.in_(("class", "interface", "enum")), (Node.fqn == v) | (Node.name == v))
 
 
+    # Matching many names at once (drift's entry points, a document's names): the graph's code read once and looked
+    # up in memory, instead of a query (often a full scan: LIKE '%.method') per name. The same rules as match().
+    MATCH_IN_MEMORY = 4  # names from which one read of the graph is cheaper than a query each
+
+    def match_many(self, values) -> dict[str, list[Node]]:
+        values = list(dict.fromkeys(values))
+        if len(values) < self.MATCH_IN_MEMORY:
+            return {v: self.match(v) for v in values}
+        index = self._match_index()
+        return {v: self._match_in(index, v) for v in values}
+
+    def _match_index(self) -> dict:
+        if getattr(self, "_index", None) is None:
+            by = {k: defaultdict(list) for k in ("endpoint", "struts", "sql_id", "method", "type_fqn", "type_name",
+                                                 "type_blob")}
+            views: list[Node] = []
+            for n in self.nodes(Node.kind.in_(("endpoint", "view", "sql", "method", *TYPES))):
+                if n.kind == "endpoint":
+                    by["endpoint"][n.name.rstrip("/")].append(n)
+                    struts = (n.attrs or {}).get("struts_path")
+                    if struts:
+                        by["struts"][struts].append(n)
+                elif n.kind == "view":
+                    views.append(n)
+                elif n.kind == "sql":
+                    by["sql_id"][n.name.rpartition("#")[2]].append(n)
+                elif n.kind == "method":
+                    by["method"][n.name].append(n)
+                else:
+                    by["type_fqn"][n.fqn].append(n)
+                    by["type_name"][n.name].append(n)
+                    by["type_blob"][n.blob_sha].append(n)
+            files = list(self.s.execute(select(Manifest.path, Manifest.blob_sha).where(
+                Manifest.snapshot_id == self.snap.id)).all())
+            for path_, blob in files:
+                self._paths.setdefault(blob, path_)
+            self._index = {**by, "views": views, "files": files}
+        return self._index
+
+    def _match_in(self, index: dict, value: str) -> list[Node]:
+        v = value.strip()
+        if " " in v and v.split(" ", 1)[0].isupper():  # "POST /loan/create"
+            v = v.split(" ", 1)[1]
+        if v.startswith("/"):
+            found = index["endpoint"].get(v.rstrip("/"), []) + index["struts"].get(v, [])
+            return list({n.id: n for n in found}.values())
+        if "#" in v:
+            file, _, sid = v.partition("#")
+            return [n for n in index["sql_id"].get(sid, [])
+                    if n.name == v or (self.path(n.blob_sha) or "").endswith(file)]
+        if v.endswith((".jsp", ".jspf")):
+            return [n for n in index["views"] if n.fqn.endswith(v.lstrip("/"))]
+        if v.endswith(".java"):
+            blobs = {b for p, b in index["files"] if p.endswith(v)}
+            return [n for b in blobs for n in index["type_blob"].get(b, [])]
+        last = v.rsplit(".", 1)[-1]
+        if "." in v and last[:1].islower():  # Class.method or com.x.Class.method
+            cls = v.rsplit(".", 1)[0]
+            return [n for n in index["method"].get(f"{cls.rsplit('.', 1)[-1]}.{last}", [])
+                    if (n.attrs or {}).get("class", "") == cls or (n.attrs or {}).get("class", "").endswith("." + cls)
+                    or "." not in cls]
+        found = index["type_fqn"].get(v, []) + index["type_name"].get(v, [])
+        return list({n.id: n for n in found}.values())
+
+
+def warm(project: str, wait: bool = False) -> None:
+    """Work out the answers that read the whole graph (the code map, drift, the domain map) for the project's latest
+    commits and anchors, in the background, so the Code Graph pages don't wait for them (nor time out) on first use.
+    CODEBRAIN_WARM=0 turns it off."""
+    import os
+
+    if os.environ.get("CODEBRAIN_WARM", "1").strip().lower() in ("0", "false", "no", "off"):
+        return
+
+    def run():
+        from codebrain import discovery, view
+
+        for name, answer in (("code map", discovery.code_map), ("drift", discovery.drift),
+                             ("domain map", view.domain_map)):
+            try:
+                answer(project)
+            except Exception:  # noqa: BLE001 - asked again when someone opens the page
+                log.exception("Warming the %s of %s failed", name, project)
+
+    if wait:
+        run()
+    else:
+        threading.Thread(target=run, name=f"warm-{project}", daemon=True).start()
+
+
+def warm_all() -> None:
+    """At start: warm every project whose code is indexed (the answers are kept in memory, so a restart lost them)."""
+    try:
+        with session() as s:
+            projects = sorted(set(s.execute(select(Repo.project).where(Repo.synced_sha.is_not(None))).scalars()))
+    except Exception:  # noqa: BLE001 - no database yet: nothing to warm
+        log.exception("Couldn't list the projects to warm")
+        return
+    for project in projects:
+        warm(project)
+
+
+# --- answers computed once per commit and set of anchors ------------------------------------------------------------
+
+_once_locks: dict[tuple, threading.Lock] = {}
+_once_guard = threading.Lock()
+KEEP = 16  # answers kept per cache: the latest commits and anchor sets
+
+
+def once(cache: dict, key: tuple, compute):
+    """The cached answer for `key`, computed by one caller at a time: a second request (or the warm-up after a sync)
+    waits for the first instead of computing it again. The oldest answers go beyond KEEP."""
+    if key in cache:
+        return cache[key]
+    with _once_guard:
+        lock = _once_locks.setdefault((id(cache), key), threading.Lock())
+    with lock:
+        if key not in cache:
+            cache[key] = compute()
+            while len(cache) > KEEP:
+                cache.pop(next(iter(cache)))
+    with _once_guard:
+        _once_locks.pop((id(cache), key), None)
+    return cache[key]
+
 def _graphs(s: Session, project: str, role: str, sha: str | None = None) -> tuple[list[_Graph], str]:
     """The project's repositories of a role at `sha` (when indexed there) or at their latest sync."""
     graphs, notes = [], []
@@ -348,8 +475,7 @@ def feature_context(project: str, domain: str, key: str, sha: str | None = None)
         facts, missing, left_out = [], [], 0
         for g in graphs:
             starts = []
-            for v in values:
-                found = g.match(v)
+            for v, found in g.match_many(values).items():
                 starts += found
                 if not found:
                     missing.append(v)
@@ -384,8 +510,8 @@ def impact(project: str, feature: dict | None = None, files: list[dict] | None =
         for g in graphs:
             starts: list[Node] = []
             if feature:
-                for v in _anchors(s, project, feature["domain"], feature["key"]):
-                    starts += g.match(v)
+                for found in g.match_many(_anchors(s, project, feature["domain"], feature["key"])).values():
+                    starts += found
             for f in files or []:
                 if f.get("repo") in (None, "", g.repo.repo_id):
                     blobs = select(Manifest.blob_sha).where(Manifest.snapshot_id == g.snap.id,
@@ -627,10 +753,12 @@ def register_anchors(project: str, domains: list[dict], features: list[dict]) ->
         tables = {n.fqn for g in graphs for n in g.by_id({e.dst for e in s.execute(select(Edge).where(
             Edge.snapshot_id.in_([g.snap.id for g in graphs]), Edge.kind.in_(("reads", "writes")))).scalars()
         }).values()}
+        values = [v for f in features for v in f.get("entry_points") or []]
+        matched = [g.match_many(values) for g in graphs]  # each graph read once for every feature's entry points
         for f in features:
             ref = f["feature"]
             for v in f.get("entry_points") or []:
-                if not any(g.match(v) for g in graphs):
+                if not any(m.get(v) for m in matched):
                     unresolved.append({"feature": ref, "domain": ref["domain"], "value": v,
                                        "reason": "no such entry point in the code"})
         for d in domains:
@@ -646,7 +774,9 @@ def register_anchors(project: str, domains: list[dict], features: list[dict]) ->
             for m in d.get("owned_methods") or []:
                 if m.split("#", 1)[0] not in classes:
                     unresolved.append({"domain": d["key"], "value": m, "reason": "no such class in the code"})
-        return _result(True, "", graphs[0].snap.sha, registered=len(rows), unresolved=unresolved)
+        answer = _result(True, "", graphs[0].snap.sha, registered=len(rows), unresolved=unresolved)
+    warm(project)  # new anchors: a new domain map and drift
+    return answer
 
 
 # --- keeping up with the code ---------------------------------------------------------------------------------------
@@ -671,6 +801,8 @@ def sync(project: str, repo_id: str, sha: str, wait: bool = False) -> dict:
             indexer.index(project, repo_id, sha)
         except Exception:  # noqa: BLE001 - recorded on the repository (status shows it)
             pass
+        else:
+            warm(project, wait=wait)  # the new commit's code map, drift and domain map, before anyone asks
         finally:
             with _syncing_lock:
                 _syncing.discard(key)

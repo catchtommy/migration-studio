@@ -19,8 +19,10 @@ from app.codebrain.models import (AnchorReport, BrainResult, BrainStatus, Cluste
 log = logging.getLogger(__name__)
 
 NAME = "http"
-TIMEOUT_SECONDS = 10.0
-COVERAGE_TIMEOUT_SECONDS = 120.0  # answers over a whole repository (coverage, the code map), once per commit
+TIMEOUT_SECONDS = 10.0  # quick answers: status, a sync ticket, a module state
+VIEW_TIMEOUT_SECONDS = 30.0  # the Code Graph view's walks and a feature's slice: bounded, but a remote database is slow
+COVERAGE_TIMEOUT_SECONDS = 120.0  # answers over a whole repository (coverage, the code map, drift, the domain map,
+# resolving or placing many names), worked out once per commit and kept (the Code Brain also works them out after a sync)
 
 
 class HttpCodeBrain:
@@ -59,7 +61,12 @@ class HttpCodeBrain:
         except urllib.error.HTTPError as e:
             reason = f"HTTP {e.code}"
         except (urllib.error.URLError, TimeoutError, OSError) as e:
-            reason = str(getattr(e, "reason", e)) or type(e).__name__
+            cause = getattr(e, "reason", e)
+            if isinstance(e, TimeoutError) or isinstance(cause, TimeoutError) or "timed out" in str(cause):
+                reason = (f"no answer within {round(timeout or self.timeout)} s: a large graph is still being "
+                          "worked out; try again shortly")
+            else:
+                reason = str(cause) or type(e).__name__
         except (ValueError, ValidationError) as e:  # not JSON, or not the contract's shape
             reason = f"an answer that doesn't fit the contract ({str(e).splitlines()[0]})"
         log.warning("The code graph at %s didn't answer %s %s: %s", self.url, method, path, reason)
@@ -70,18 +77,20 @@ class HttpCodeBrain:
         path = "/v1/features/{}/{}/context".format(*(urllib.parse.quote(p, safe="") for p in (feature.domain,
                                                                                               feature.key)))
         return self._call(FeaturePack, "GET", path, {"project": project, "sha": sha},
-                          fallback={"feature": feature})
+                          fallback={"feature": feature}, timeout=VIEW_TIMEOUT_SECONDS)
 
     def task_pack(self, project: str, run_id: str, stage: str, feature: FeatureRef,
                   sha: str | None = None) -> TaskPack:
         body = {"project": project, "run_id": run_id, "stage": stage, "feature": feature.model_dump(), "sha": sha}
-        return self._call(TaskPack, "POST", "/v1/task-pack", body=body, fallback={"run_id": run_id, "stage": stage})
+        return self._call(TaskPack, "POST", "/v1/task-pack", body=body, fallback={"run_id": run_id, "stage": stage},
+                          timeout=VIEW_TIMEOUT_SECONDS)
 
     def impact(self, project: str, feature: FeatureRef | None = None, files: list[FileRef] | None = None,
                sha: str | None = None) -> ImpactResult:
         body = {"project": project, "feature": feature.model_dump() if feature else None,
                 "files": [f.model_dump(include={"repo", "path", "reason"}) for f in files or []], "sha": sha}
-        return self._call(ImpactResult, "POST", "/v1/impact", body=body, fallback={"files": list(files or [])})
+        return self._call(ImpactResult, "POST", "/v1/impact", body=body, fallback={"files": list(files or [])},
+                          timeout=VIEW_TIMEOUT_SECONDS)
 
     def reuse_check(self, project: str, capability: str, domain: str | None = None) -> ReuseResult:
         return self._call(ReuseResult, "GET", "/v1/reuse",
@@ -98,7 +107,7 @@ class HttpCodeBrain:
                          features: list[FeatureAnchor]) -> AnchorReport:
         body = {"project": project, "domains": [d.model_dump() for d in domains],
                 "features": [f.model_dump() for f in features]}
-        return self._call(AnchorReport, "PUT", "/v1/anchors", body=body)
+        return self._call(AnchorReport, "PUT", "/v1/anchors", body=body, timeout=COVERAGE_TIMEOUT_SECONDS)
 
     def register_repos(self, project, repos) -> RepoReport:
         return self._call(RepoReport, "PUT", "/v1/repos",
@@ -121,7 +130,8 @@ class HttpCodeBrain:
                           timeout=COVERAGE_TIMEOUT_SECONDS)
 
     def owners(self, project, refs, sha=None) -> CodeOwners:
-        return self._call(CodeOwners, "POST", "/v1/owners", body={"project": project, "refs": list(refs), "sha": sha})
+        return self._call(CodeOwners, "POST", "/v1/owners", body={"project": project, "refs": list(refs), "sha": sha},
+                          timeout=COVERAGE_TIMEOUT_SECONDS)
 
     def drift(self, project: str, sha: str | None = None) -> DriftResult:
         answer = self._call(DriftResult, "GET", "/v1/discovery/drift", {"project": project, "sha": sha},
@@ -168,7 +178,8 @@ class HttpCodeBrain:
 
     def parity(self, project: str, domain: str) -> ParityResult:
         path = f"/v1/domains/{urllib.parse.quote(domain, safe='')}/parity"
-        return self._call(ParityResult, "GET", path, {"project": project}, fallback={"domain": domain})
+        return self._call(ParityResult, "GET", path, {"project": project}, fallback={"domain": domain},
+                          timeout=VIEW_TIMEOUT_SECONDS)
 
     def set_module_state(self, project: str, domain: str, state: str) -> ModuleStateResult:
         path = f"/v1/domains/{urllib.parse.quote(domain, safe='')}/module-state"
@@ -182,31 +193,36 @@ class HttpCodeBrain:
 
     def search(self, project, q, kinds=None, repo=None, limit=50) -> GraphView:
         return self._call(GraphView, "GET", "/v1/search", {"project": project, "q": q, "kinds": self._csv(kinds),
-                                                            "repo": repo, "limit": limit})
+                                                            "repo": repo, "limit": limit}, timeout=VIEW_TIMEOUT_SECONDS)
 
     def neighbors(self, project, ref, direction="both", kinds=None, hops=1, sha=None) -> GraphView:
         return self._call(GraphView, "GET", "/v1/neighbors", {"project": project, "ref": ref, "direction": direction,
-                                                               "kinds": self._csv(kinds), "hops": hops, "sha": sha})
+                                                               "kinds": self._csv(kinds), "hops": hops, "sha": sha},
+                          timeout=VIEW_TIMEOUT_SECONDS)
 
     def subgraph(self, project, feature, sha=None) -> GraphView:
         path = "/v1/features/{}/{}/subgraph".format(*(urllib.parse.quote(p, safe="") for p in (feature.domain,
                                                                                                feature.key)))
-        return self._call(GraphView, "GET", path, {"project": project, "sha": sha})
+        return self._call(GraphView, "GET", path, {"project": project, "sha": sha}, timeout=VIEW_TIMEOUT_SECONDS)
 
     def path(self, project, src, dst, max_hops=8, kinds=None, undirected=False) -> GraphView:
         return self._call(GraphView, "GET", "/v1/path", {"project": project, "src": src, "dst": dst,
                                                           "max_hops": max_hops, "kinds": self._csv(kinds),
-                                                          "undirected": str(undirected).lower()})
+                                                          "undirected": str(undirected).lower()},
+                          timeout=VIEW_TIMEOUT_SECONDS)
 
     def diff(self, project, repo, sha_a, sha_b) -> GraphDiff:
         return self._call(GraphDiff, "GET", "/v1/diff", {"project": project, "repo": repo, "sha_a": sha_a,
-                                                          "sha_b": sha_b})
+                                                          "sha_b": sha_b}, timeout=VIEW_TIMEOUT_SECONDS)
 
     def domain_map(self, project) -> DomainMapResult:
-        return self._call(DomainMapResult, "GET", "/v1/domain-map", {"project": project})
+        return self._call(DomainMapResult, "GET", "/v1/domain-map", {"project": project},
+                          timeout=COVERAGE_TIMEOUT_SECONDS)
 
     def source(self, project, ref) -> SourceResult:
-        return self._call(SourceResult, "GET", "/v1/source", {"project": project, "ref": ref})
+        return self._call(SourceResult, "GET", "/v1/source", {"project": project, "ref": ref},
+                          timeout=VIEW_TIMEOUT_SECONDS)
 
     def resolve(self, project, names, sha=None) -> ResolveResult:
-        return self._call(ResolveResult, "POST", "/v1/resolve", body={"project": project, "names": names, "sha": sha})
+        return self._call(ResolveResult, "POST", "/v1/resolve", body={"project": project, "names": names, "sha": sha},
+                          timeout=COVERAGE_TIMEOUT_SECONDS)

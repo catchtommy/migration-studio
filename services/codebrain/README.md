@@ -28,6 +28,12 @@ Then point the Studio at it: project settings `codebrain_provider=http`, `codebr
 `STUDIO_CODEBRAIN_TOKEN` in the backend's environment when a token is set. CI calls `POST /v1/sync` with the merge
 commit after each merge; only the files that changed are parsed again.
 
+The answers that read the whole graph (the code map, drift and the domain map) are worked out once per commit and
+set of registered domains, and kept in memory. After a sync, and after the Studio registers its domains, the Code
+Brain works them out in the background, so the Code Graph pages answer straight away instead of waiting (or timing
+out) on first use. `CODEBRAIN_WARM=0` turns that off; they are then worked out when first asked. A restart empties
+the memory, so the first request after one takes the full time.
+
 Its tables are created and upgraded by its own migrations (`codebrain/migrations`, version table
 `cg_alembic_version`) when it starts; a database from before migrations is taken as the baseline and upgraded.
 
