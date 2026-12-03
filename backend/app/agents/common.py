@@ -534,7 +534,7 @@ def verify(ctx: AgentContext, written: set[str] | None = None) -> list[str]:
         from app.agents import ownership_check
         problems += ownership_check.allocation_problems(ctx)
     if outputs & set(dda_documents.FILES):  # the audit documents (Modulith design): every section, nothing left out
-        problems += dda_documents.problems(ctx.output_dir, outputs)
+        problems += dda_documents.problems(ctx.output_dir, outputs, ctx.legacy_dir or ctx.workspace)
     if contracts_store.LINKED_CONTRACTS_FILE in outputs:  # every workflow: a domain not migrated yet is reached
         problems += contracts_store.entry_point_problems(ctx.output_dir)  # through its entry point (legacy_modules)
     problems += discovery_store.validate_outputs(ctx.output_dir)

@@ -2266,7 +2266,10 @@ step). No orchestrator stands between them.
    - UI: how each controller reaches the public API through the router that takes over the legacy service's bean \
 (`legacy` → the as-is service, `monolith` → the domain, or the orchestrator when there is one).
    - "Entry points": a table `| Entry point | Starts in | API operation | Reached through (router / toggle branch) | \
-Goes to (domain / orchestrator) | Notes |`, one row for every entry point in `as-is.md`'s "Entry points", whichever \
+Goes to (domain / orchestrator) | Notes |`, the Entry point cell written as `Class.method` (the Java method the \
+call starts in) or, when no Java class starts it, its JSP or URL alone, and the Reached through cell starting with \
+`router` or `toggle branch` (or `unused`), naming in Notes the class that gets the branch when it isn't the entry \
+point's own; one row for every entry point in `as-is.md`'s "Entry points", whichever \
 domain or system it starts in, so that every one of them calls the new code once the feature is migrated. A caller \
 of the legacy service's bean goes through the router; one that calls a concrete class, `new` or a static method, or \
 the DAO or SQL directly gets a toggle branch in that caller (never in a DAO). The router decides per method of the \
@@ -2376,15 +2379,41 @@ the design). Write each section as a `## ` heading with exactly the title given 
 fine), start each document with "## Overview": a high-level description of the change in business wording (what the \
 feature does for the business, what changes for it and what doesn't, with the relevant details), and draw flows as \
 Mermaid blocks (```mermaid with `sequenceDiagram` or `flowchart`), naming the real classes, endpoints and topics.
+   Each document also gives an architect or lead what they need to check the change from a coding perspective, in two \
+sections right after "## Proposed implementation in the monolith" (both checked, and neither may be empty): \
+"## Code changes", a table `| File | Class | Member | Change | Current | Target | Why |` with one row per file of the \
+monolith that this document's change adds, modifies or deletes (the scope of each document's table is given below; \
+a file belongs to one document's table only, and a class that doesn't change gets no row; the microservice's \
+classes go in "## Proposed changes in the microservice", not in a table): File is ONE file's path from the \
+repository root (checked: an existing file for `modify` and `delete`, a file that doesn't exist yet, never a \
+folder, for `new`); Class the class (for `config`, the bean id or property key, or empty); Member the methods, fields, \
+beans or properties that change (several in one row is fine); Change exactly one of `new`, `modify`, `delete` or \
+`config` (a Java class that is modified and also configured elsewhere gets a row per file); Current what the file \
+does or holds in the monolith's checkout today (required for `modify`, `delete` and a `config` row of an existing \
+file: checked); Target what it does after the change; Why the design decision behind it (the section of \
+`domain-design.md`, the decision or contract). The baseline is the checkout as it is today: a class a later step \
+creates (the domain module, the router, a `<Name>Api` interface, a wrapper) is `new` here, even in the END state of \
+`Monolith-DDA.md`; an XML or YAML file you edit is `config`, a Java class you edit `modify`. Then "## Target design \
+(code)": the target shape of the new and changed types as short code sketches in fenced blocks (```java, ```xml, \
+```yaml): interface and class signatures with their package, annotations, constructor-injected dependencies, the \
+Spring bean wiring and the configuration properties, enough to review the design, not the full implementation. Read \
+the code to fill them in: name the classes and methods that exist, by their real names and paths. An Overview-only \
+`Passthrough-DDA.md` (below) has neither section.
    - `Monolith-DDA.md`: the feature's END state, once the feature runs in its microservice (the toggle at `service`), \
 never the interim state of the module in the monolith; it gives the reviewer an upfront view of the final state and \
 of every change the monolith needs for it. Sections, in this order: "## Overview"; "## Impacted areas of the \
 monolith" (controllers, services, Spring XML, the router, the integration and event-handler modules, configuration, \
-libraries, each with what changes); "## Entry points to update" (every entry point of the "Entry points" table, and \
-how each reaches the microservice at `service`: the router, or a toggle branch in its caller); "## Proposed \
+libraries, each with what changes); "## Entry points to update" (every entry point of the "Entry points" table, by \
+its class, or its JSP or URL when it has none (checked), and how each reaches the microservice at `service`: the \
+router, or a toggle branch in its caller); "## Proposed \
 implementation in the monolith" (the router's `service` value, the REST client of the API the monolith calls, \
 which implements the same Java interface, its configuration, the context and tracing headers, the timeouts, the \
-event publishing and subscribers); "## Proposed changes in the microservice" (its API, ports and adapters, what it \
+event publishing and subscribers); "## Code changes" (the permanent end-state changes: the router, the REST \
+client, the toggle branches, the event publishing and subscribers, the Spring and application configuration, and \
+each class an entry point starts in that changes; the domain module as one row per package it adds; not the \
+temporary endpoints of the other two documents. Checked: a row for the router when an entry point goes through it, \
+and one for the class that gets each toggle branch, the entry point's class or the class its row in the "Entry \
+points" table names); "## Target design (code)"; "## Proposed changes in the microservice" (its API, ports and adapters, what it \
 calls in other domains, and how: their services, or the monolith's temporary endpoints of `Passthrough-DDA.md`); \
 "## Tables involved" (each table the feature reads or writes, its owner, and read or write, from the domain's Data \
 section; the schema doesn't change); "## Error handling" (each `errorCode` of the "Errors" table, mapped back to what \
@@ -2405,8 +2434,11 @@ point interface in the integration module (`<Name>Api`, the same interface the m
 delegates to the existing method (`delegates_to`); it never reaches legacy code another way, and it is removed when \
 that domain provides the contract itself (`remove_when`). Sections: "## Overview"; "## Impacted areas of the \
 monolith"; "## Proposed implementation in the monolith" (per endpoint: path, method, request and response, the entry \
-point and the existing method it reaches, security, the removal trigger); "## Tables involved" (what the existing \
-methods read and write, per `as-is.md`); "## Error handling"; "## Flows" (a diagram where it helps); "## Risks"; \
+point and the existing method it reaches, security, the removal trigger); "## Code changes" (only the temporary \
+endpoints' own files: each controller, its mappers and security configuration, and an entry point interface or \
+implementation this feature adds; not the existing method it delegates to, which doesn't change, nor an entry point \
+another feature already built); "## Target design (code)"; \
+"## Tables involved" (what the existing methods read and write, per `as-is.md`); "## Error handling"; "## Flows" (a diagram where it helps); "## Risks"; \
 "## Testing in the monolith". When the microservice calls no domain that is still in the monolith, write only the \
 Overview, saying so.
    - `Wrapper-DDA.md`: the canary deployment sends a share of the traffic to the microservice and the rest to the \
@@ -2417,8 +2449,9 @@ codes and error body. Each wrapper calls the module in the monolith (the orchest
 the domain module) through its public API interface, never the legacy code, so the monolith changes as little as \
 possible. Sections: "## Overview"; "## Impacted areas of the monolith"; "## Proposed implementation in the monolith" \
 (per operation: the wrapper, the interface method it calls, the mapping of request, response and errors, \
-configuration and security, and how the canary share is set and rolled back); "## Tables involved"; "## Error \
-handling" (the same error body and status codes as the microservice); "## Flows"; "## Risks" (for example the \
+configuration and security, and how the canary share is set and rolled back); "## Code changes" (only the wrapper's \
+own files: each wrapper controller, its request and response mappers, and its routing and canary configuration); "## Target design (code)"; "## Tables \
+involved"; "## Error handling" (the same error body and status codes as the microservice); "## Flows"; "## Risks" (for example the \
 wrapper and the microservice drifting apart, and both writing the same tables while the canary runs); "## Testing in \
 the monolith" (the wrapper against the contract, and the same requests giving the same results from the wrapper and \
 the microservice).
@@ -2578,7 +2611,7 @@ MERGED_FROM = {"analysis": ("as_is_doc", "deep_dive"),
                # The orchestrator's acceptance suite: what a domain says about acceptance tests reaches it too.
                "orchestrator_tests": ("independent_tests",)}
 # Documents-only agents that do the work of several (the lean workflow's): more turns than one of those.
-_MORE_TURNS = {"analysis": 150, "dependency_analysis": 120, "modulith_design": 150}
+_MORE_TURNS = {"analysis": 150, "dependency_analysis": 120, "modulith_design": 180}
 _GUARDRAIL_TOOLS = {"modular_monolith": ["check_module_guardrails"],
                     "monolith_orchestrator": ["check_orchestrator_guardrails"],
                     "microservice_scaffold": ["check_service_guardrails"],
