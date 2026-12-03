@@ -298,3 +298,20 @@ def test_a_redo_after_an_amendment_starts_from_where_the_step_first_started(clie
     ws = Path(run["workspace"])
     assert (ws / "src" / "redo.java").exists()
     assert not (ws / "src" / "first.java").exists() and not (ws / "src" / "amend.java").exists()  # from scratch
+
+
+def test_a_failing_save_says_which_step_failed_and_why(client, monkeypatch, tmp_path):
+    from app.api import database_api
+    from app.db import migrations
+
+    def refuse(_engine):
+        raise RuntimeError("ORA-01031: insufficient privileges\nmore detail")
+    monkeypatch.setattr(migrations, "upgrade", refuse)
+    monkeypatch.setattr(database_api.db_config, "from_env", lambda: False)  # as if chosen on the setup screen
+    r = client.post("/api/database", json={"config": {"dialect": "sqlite", "database": str(tmp_path / "other.db")},
+                                           "copy_data": False, "replace": False})
+    assert r.status_code == 500
+    assert r.json()["detail"] == ("Saving failed while creating or upgrading the studio's tables in the database: "
+                                  "RuntimeError: ORA-01031: insufficient privileges")
+    assert database_api._switching.acquire(blocking=False)  # released: the next try isn't blocked
+    database_api._switching.release()

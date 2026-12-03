@@ -1,6 +1,8 @@
 """Choosing the studio's database: first-time setup, and switching later from Settings. Available in setup mode."""
 
+import logging
 import threading
+from contextlib import contextmanager
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -16,6 +18,22 @@ from app.startup import open_database
 
 router = APIRouter(prefix="/api/database")
 _switching = threading.Lock()
+log = logging.getLogger(__name__)
+
+
+@contextmanager
+def _step(what: str):
+    """A failure while saving, as a message the setup screen shows (which step, and the driver's own words) instead of
+    an Internal Server Error; the full traceback goes to the log."""
+    try:
+        yield
+    except (HTTPException, transfer.TargetNotEmpty):  # answered as they are (409)
+        raise
+    except Exception as e:  # noqa: BLE001 - driver and OS errors vary; the message is what the person needs
+        log.exception("Saving the database settings failed while %s", what)
+        orig = getattr(e, "orig", None) or e
+        message = (str(orig).strip().splitlines() or [type(orig).__name__])[0]
+        raise HTTPException(500, f"Saving failed while {what}: {type(orig).__name__}: {message}") from e
 
 
 class DatabaseIn(BaseModel):
@@ -119,17 +137,21 @@ def configure(body: ConfigureIn) -> dict:
         target = session.make_engine(url)
         copied = None
         try:
-            migrations.upgrade(target)
+            with _step("creating or upgrading the studio's tables in the database"):
+                migrations.upgrade(target)
             if body.copy_data and session.is_configured():
                 source = session.get_engine()
                 if source.url.render_as_string(hide_password=False) != url.render_as_string(hide_password=False):
-                    copied = sum(transfer.copy_all(source, target, replace=body.replace).values())
+                    with _step("copying the data from the current database"):
+                        copied = sum(transfer.copy_all(source, target, replace=body.replace).values())
         except transfer.TargetNotEmpty as e:
             raise HTTPException(409, str(e))
         finally:
             target.dispose()
-        db_config.save(cfg)
-        open_database(url)
+        with _step(f"writing the settings file {db_config.config_path()}"):
+            db_config.save(cfg)
+        with _step("opening the database and adding the studio's defaults"):
+            open_database(url)
     finally:
         _switching.release()
     return {**status(), "copied_rows": copied}
