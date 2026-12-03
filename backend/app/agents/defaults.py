@@ -2369,6 +2369,60 @@ follow-up. Write `integration-decisions.yaml` in this format, with a spec under 
 
 {DECISIONS_SCHEMA}
 
+5. Audit documents (DDA). Regulation requires every change to the monolith to be documented for audit before it is \
+built, so write three more documents, for reviewers and auditors. They describe what sections 1 to 4 decide, in full \
+and in one place; they decide nothing new, and they must agree with the other documents (where they would differ, fix \
+the design). Write each section as a `## ` heading with exactly the title given (checked; a number before it is \
+fine), start each document with "## Overview": a high-level description of the change in business wording (what the \
+feature does for the business, what changes for it and what doesn't, with the relevant details), and draw flows as \
+Mermaid blocks (```mermaid with `sequenceDiagram` or `flowchart`), naming the real classes, endpoints and topics.
+   - `Monolith-DDA.md`: the feature's END state, once the feature runs in its microservice (the toggle at `service`), \
+never the interim state of the module in the monolith; it gives the reviewer an upfront view of the final state and \
+of every change the monolith needs for it. Sections, in this order: "## Overview"; "## Impacted areas of the \
+monolith" (controllers, services, Spring XML, the router, the integration and event-handler modules, configuration, \
+libraries, each with what changes); "## Entry points to update" (every entry point of the "Entry points" table, and \
+how each reaches the microservice at `service`: the router, or a toggle branch in its caller); "## Proposed \
+implementation in the monolith" (the router's `service` value, the REST client of the API the monolith calls, \
+which implements the same Java interface, its configuration, the context and tracing headers, the timeouts, the \
+event publishing and subscribers); "## Proposed changes in the microservice" (its API, ports and adapters, what it \
+calls in other domains, and how: their services, or the monolith's temporary endpoints of `Passthrough-DDA.md`); \
+"## Tables involved" (each table the feature reads or writes, its owner, and read or write, from the domain's Data \
+section; the schema doesn't change); "## Error handling" (each `errorCode` of the "Errors" table, mapped back to what \
+users see today, timeouts and the microservice being down); "## Toggle" (the property, its values `legacy`, \
+`monolith` and `service`, the default `legacy`, how to switch, and how to roll back); "## Routing" (per method of \
+the legacy interface the router takes over, where each value sends it, and the toggle branches); "## End-state \
+flows" (one `### ` subsection per operation of the API the monolith calls, `orchestrator-openapi.yaml` when the \
+design has an orchestrator, else `openapi.yaml`, each with what it does for the business, a `sequenceDiagram` from \
+the user's request through the controller, router and REST client to the microservice and back, with the \
+microservice's calls to other domains, its tables and the events it publishes, and its error paths; name every \
+operation of `openapi.yaml` and `orchestrator-openapi.yaml` by its operationId: checked); "## Risks"; "## Testing in \
+the monolith" (the router at each toggle value, the REST client against a stub of the API, each entry point, the \
+error mapping, and the regression areas the change touches).
+   - `Passthrough-DDA.md`: the temporary REST endpoints the monolith provides while a domain the microservice calls \
+is not migrated yet: one per `api` contract of `linked-domain-contracts.yaml` with a binding, named by its key \
+(checked), under `/internal/api/v1/<provider>/...`, implementing the contract's spec. Each calls the contract's entry \
+point interface in the integration module (`<Name>Api`, the same interface the module in the monolith calls), which \
+delegates to the existing method (`delegates_to`); it never reaches legacy code another way, and it is removed when \
+that domain provides the contract itself (`remove_when`). Sections: "## Overview"; "## Impacted areas of the \
+monolith"; "## Proposed implementation in the monolith" (per endpoint: path, method, request and response, the entry \
+point and the existing method it reaches, security, the removal trigger); "## Tables involved" (what the existing \
+methods read and write, per `as-is.md`); "## Error handling"; "## Flows" (a diagram where it helps); "## Risks"; \
+"## Testing in the monolith". When the microservice calls no domain that is still in the monolith, write only the \
+Overview, saying so.
+   - `Wrapper-DDA.md`: the canary deployment sends a share of the traffic to the microservice and the rest to the \
+monolith, so the monolith exposes the SAME REST API as the microservice: a wrapper endpoint for every operation of \
+the API the monolith calls (`orchestrator-openapi.yaml` when the design has an orchestrator, else `openapi.yaml`; \
+each named by its operationId: checked), with the same paths, methods, request and response bodies, headers, status \
+codes and error body. Each wrapper calls the module in the monolith (the orchestrator module when there is one, else \
+the domain module) through its public API interface, never the legacy code, so the monolith changes as little as \
+possible. Sections: "## Overview"; "## Impacted areas of the monolith"; "## Proposed implementation in the monolith" \
+(per operation: the wrapper, the interface method it calls, the mapping of request, response and errors, \
+configuration and security, and how the canary share is set and rolled back); "## Tables involved"; "## Error \
+handling" (the same error body and status codes as the microservice); "## Flows"; "## Risks" (for example the \
+wrapper and the microservice drifting apart, and both writing the same tables while the canary runs); "## Testing in \
+the monolith" (the wrapper against the contract, and the same requests giving the same results from the wrapper and \
+the microservice).
+
 End `domain-design.md` with the risks and open decisions for the reviewer. Besides placement conflicts (above), \
 ask the user only about what this design decides itself and the code and the approved documents can't settle: \
 ownership of a class or table, a capability that only a God module provides, a shared transaction that cannot stay \
@@ -2501,7 +2555,8 @@ OUTPUTS = {
     "analysis": ["as-is.md", "functional-spec.md", "test-scenarios.md"],
     "dependency_analysis": ["cross-domain.yaml", "domain-dependencies.yaml", "functional-allocation.yaml"],
     "modulith_design": ["domain-design.md", "domain-design.yaml", "openapi.yaml", "linked-domain-contracts.yaml",
-                        "orchestrator-design.md", "integration-decisions.yaml"],
+                        "orchestrator-design.md", "integration-decisions.yaml",
+                        "Monolith-DDA.md", "Passthrough-DDA.md", "Wrapper-DDA.md"],
     "modernise_and_test": ["modernisation.md"],
 }
 

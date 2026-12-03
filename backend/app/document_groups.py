@@ -1,5 +1,5 @@
-"""Which group a step's document belongs to, so the Studio can list a design's documents under headings: the domain's
-API, the orchestrator's API, events, the APIs of other domains (served from the monolith until they are migrated),
+"""Which group a step's document belongs to, so the Studio can list a design's documents under headings: the audit
+documents (DDA), the domain's API, the orchestrator's API, events, the APIs of other domains (served from the monolith until they are migrated),
 commands this domain receives, and the design documents themselves.
 
 A contract spec's group comes from the contract that names it (`spec:` in linked-domain-contracts.yaml or
@@ -12,9 +12,10 @@ from pathlib import PurePosixPath
 import yaml
 
 from app.contracts_store import DECISIONS_FILE, DOMAIN_OPENAPI_FILE, LINKED_CONTRACTS_FILE, ORCHESTRATOR_OPENAPI_FILE
+from app.dda_documents import FILES as DDA_FILES
 
-DOCUMENTS, DOMAIN_API, ORCHESTRATED_API, EVENTS, OTHER_DOMAINS, COMMANDS, CONTRACTS = (
-    "documents", "domain-api", "orchestrated-api", "events", "other-domains", "commands", "contracts")
+DOCUMENTS, AUDIT, DOMAIN_API, ORCHESTRATED_API, EVENTS, OTHER_DOMAINS, COMMANDS, CONTRACTS = (
+    "documents", "audit", "domain-api", "orchestrated-api", "events", "other-domains", "commands", "contracts")
 _FOLDERS = {"events": EVENTS, "other-domains": OTHER_DOMAINS, "domain-api": DOMAIN_API, "commands": COMMANDS}
 
 
@@ -42,6 +43,8 @@ def _contract_group(kind: str, provider: str, domain: str) -> str:
 
 
 def group_of(artifact, domain: str, specs: dict[str, tuple[str, str]]) -> str:
+    if artifact.name in DDA_FILES:
+        return AUDIT
     if artifact.name == DOMAIN_OPENAPI_FILE:
         return DOMAIN_API
     if artifact.name == ORCHESTRATOR_OPENAPI_FILE:

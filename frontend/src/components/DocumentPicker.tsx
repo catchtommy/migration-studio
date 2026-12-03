@@ -9,6 +9,7 @@ const KIND_LABELS: Record<string, string> = { markdown: "MD", yaml: "YAML", open
 /** The headings a design's documents are listed under, in this order. */
 export const GROUP_LABELS: Record<DocumentGroup, string> = {
   documents: "Design documents",
+  audit: "Audit documents (DDA)",
   "domain-api": "Domain API",
   "orchestrated-api": "Orchestrated API",
   events: "Events",

@@ -210,7 +210,8 @@ PREVIOUS_DEFAULT_HASHES: dict[str, set[str]] = {
         "71579eb23690ceaebc0428cedfd0c53fd25330676724c94f28f519d26ebcf93a",
         "252cf4ec3774bac5dc90c8853ec400f96308cd88864ddc7f2d0d6c241e190c54",
         "da774e69420c666793587dc7f0e433e7a06e56c3f3ca5bf203e672cc98a53739",
-                        "3082df6c03384325fd257008848ad68ee4420b1bbf92388e51f2901161690271"},
+                        "3082df6c03384325fd257008848ad68ee4420b1bbf92388e51f2901161690271",
+                        "743bc9a9ae037dfc1937361e27759cb314ed783883b5587b354889ce3a5511a6"},  # before the audit documents (DDA)
     "service_tests": {"92748bd2b1cb6f490d603714dc95bd9067baead0f79409ac43927cf7a1f81149"},
     "modernise_and_test": {"b03b62d6f6e2e2d003169e95cf1fb52c1d1a108cc6057cb18fa454fa95cb6f93",
         "e7bc5c0262d9b6c238b365b12635a74126853cd5da96ed091f23201cc2a28a73",
@@ -225,7 +226,7 @@ PREVIOUS_DEFAULT_HASHES: dict[str, set[str]] = {
 }
 # Built-ins whose step now needs more turns than before: an upgrade raises (never lowers) their limit.
 MORE_TURNS = {"modular_monolith", "microservice_scaffold"}
-UPGRADE_MARKER = "_upgraded_builtin_defaults_v38"  # v37-38: the integration and event-handler modules
+UPGRADE_MARKER = "_upgraded_builtin_defaults_v39"  # v37-38: the integration and event-handler modules; v39: the audit documents (DDA)
 GUARDRAILS_MARKER = "_builtin_guardrails_v1"  # built-ins got their guardrail tools and checks (_add_guardrails)
 GUARDRAILS_MOVED_MARKER = "_guardrails_moved_to_agents"  # global and project guardrails became agents' own
 GUARDRAILS_OUT_MARKER = "_guardrails_out_of_instructions"  # built-ins' guardrails moved from instructions to Guardrails

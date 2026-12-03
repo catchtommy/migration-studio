@@ -401,7 +401,7 @@ export interface ArtifactSummary {
   group?: DocumentGroup | null;
 }
 
-export type DocumentGroup = "documents" | "domain-api" | "orchestrated-api" | "events" | "other-domains" | "commands" | "contracts";
+export type DocumentGroup = "documents" | "audit" | "domain-api" | "orchestrated-api" | "events" | "other-domains" | "commands" | "contracts";
 
 /** A text several agents' instructions include as a placeholder, `{{key}}`, filled in when a step starts. */
 export interface SharedText {

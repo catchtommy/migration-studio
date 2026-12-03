@@ -92,6 +92,21 @@ const GUIDE: Record<string, DocumentGuide> = {
     usage: "The Orchestrator microservice step implements exactly this API; the monolith calls it once the feature is switched to its services.",
     audience: "Developers, API reviewers",
   },
+  "Monolith-DDA.md": {
+    what: "Audit: every change the monolith needs for the feature's END state (switched to its microservice), with the impacted areas, entry points, toggle, routing, tables, error handling, a sequence diagram per API operation from the monolith to the microservice, risks and testing.",
+    usage: "For review and audit before anything is built; the later steps build what the design documents decide, which this describes.",
+    audience: "Auditors, architects, the monolith's team",
+  },
+  "Passthrough-DDA.md": {
+    what: "Audit: the temporary REST endpoints the monolith provides to the microservice for domains not migrated yet, each calling the existing method through its integration entry point interface.",
+    usage: "For review and audit; the Monolith integration step builds these endpoints, and each goes when its domain provides the contract itself.",
+    audience: "Auditors, architects, the providing domains' teams",
+  },
+  "Wrapper-DDA.md": {
+    what: "Audit: the monolith's REST endpoints with the microservice's own contract, over the module in the monolith, so a canary deployment can send part of the traffic to each.",
+    usage: "For review and audit of the canary deployment.",
+    audience: "Auditors, architects, the monolith's team",
+  },
   "linked-domain-contracts.yaml": {
     what: "What this feature needs from each domain it depends on, as contracts (API, event or command), each with its spec, what the feature relies on, and the temporary binding: the existing legacy method that serves it until that domain is migrated.",
     usage: "Recorded in the contracts catalogue as proposed when the design is approved; the code steps build the adapters and, later, the monolith facade endpoints from it.",

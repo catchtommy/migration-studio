@@ -46,3 +46,8 @@ def test_a_listing_counts_only_for_its_own_attempt_and_a_broken_one_is_ignored()
     broken = doc(91, "linked-domain-contracts.yaml", attempt=2, content="contracts: [unclosed")
     spec = doc(1, "contracts/x.e.yaml", attempt=2)
     assert g.groups([spec], "loan", [old, broken]) == {1: g.OTHER_DOMAINS}
+
+
+def test_the_audit_documents_have_their_own_group():
+    docs = [doc(1, "Monolith-DDA.md"), doc(2, "Passthrough-DDA.md"), doc(3, "Wrapper-DDA.md"), doc(4, "domain-design.md")]
+    assert g.groups(docs, "loan", []) == {1: g.AUDIT, 2: g.AUDIT, 3: g.AUDIT, 4: g.DOCUMENTS}

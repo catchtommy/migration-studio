@@ -6,7 +6,7 @@ import threading
 import time
 from pathlib import Path
 
-from app import (boundary_check, contracts_store, discovery_store, module_guardrails, orchestrator_guardrails,
+from app import (boundary_check, contracts_store, dda_documents, discovery_store, module_guardrails, orchestrator_guardrails,
                  orchestrator_service_guardrails, release_guardrails, service_guardrails, test_guardrails)
 from app.agents.base_agent import AgentContext, ArtifactOut
 from app.agents.tools import ToolError, Toolbox
@@ -533,6 +533,8 @@ def verify(ctx: AgentContext, written: set[str] | None = None) -> list[str]:
     if contracts_store.FUNCTIONAL_ALLOCATION_FILE in outputs:  # with a code graph: whose code each one cites
         from app.agents import ownership_check
         problems += ownership_check.allocation_problems(ctx)
+    if outputs & set(dda_documents.FILES):  # the audit documents (Modulith design): every section, nothing left out
+        problems += dda_documents.problems(ctx.output_dir, outputs)
     if contracts_store.LINKED_CONTRACTS_FILE in outputs:  # every workflow: a domain not migrated yet is reached
         problems += contracts_store.entry_point_problems(ctx.output_dir)  # through its entry point (legacy_modules)
     problems += discovery_store.validate_outputs(ctx.output_dir)
