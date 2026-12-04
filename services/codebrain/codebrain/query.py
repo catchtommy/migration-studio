@@ -6,7 +6,7 @@ import logging
 import threading
 from collections import defaultdict
 
-from sqlalchemy import select
+from sqlalchemy import insert, select
 from sqlalchemy.orm import Session
 
 from codebrain import indexer
@@ -753,7 +753,9 @@ def register_anchors(project: str, domains: list[dict], features: list[dict],
             rows += [Anchor(project=project, domain=c["provider"], feature=c["key"], kind="contract_op",
                             value=f"{(o.get('verb') or '*').upper()} {o['path']}"[:1024])
                      for o in c.get("operations") or [] if o.get("path")]
-        s.add_all(rows)
+        if rows:  # one statement for them all: on a remote database, a round trip per anchor is what took time
+            s.execute(insert(Anchor), [{"project": a.project, "domain": a.domain, "feature": a.feature,
+                                        "kind": a.kind, "value": a.value} for a in rows])
         s.flush()
         graphs, _ = _graphs(s, project, "monolith")
         if not graphs:
