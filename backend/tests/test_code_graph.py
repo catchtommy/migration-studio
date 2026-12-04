@@ -307,7 +307,8 @@ def test_registering_registers_the_monolith_too_under_the_id_it_already_has(clie
         client.post("/api/code-graph/connect")
         sent = _calls("/v1/repos")[-1]["body"]["repos"]
         assert sent[0] == {"repo_id": "monolith", "role": "monolith", "domain": None, "url": monolith,
-                           "path": str(mirror)}
+                           "path": str(mirror), "branch": settings_store.get_project(projects.DEFAULT).get(
+                               "monolith_branch") or None}  # the project's base branch: what it is indexed at
         # registered by hand under another id: it keeps it
         Stub.answers[("GET", "/v1/status")] = (200, {**OK, "repos": [{"repo_id": "iprompt", "role": "monolith",
                                                                       "synced_sha": "abc", "status": "synced"}]})
@@ -776,3 +777,94 @@ functionalities:
     assert allocation_problems(SimpleNamespace(**{**vars(ctx), "settings": {}})) == []  # no graph: nothing asked
     Stub.answers[("POST", "/v1/owners")] = (404, {"detail": "no such route"})  # a graph without it
     assert allocation_problems(ctx) == []
+
+
+def test_sync_now_indexes_the_commit_of_the_projects_branch(tmp_path, monkeypatch):
+    """The graph is brought to the commit the Project page shows (the base branch in the Studio's mirror), made its
+    current one even when another branch was synced before; without a mirror, the branch by name."""
+    import subprocess
+
+    from app import repos
+    from app.codebrain.models import RepoRegistration
+
+    mirror = tmp_path / "mirror"
+    mirror.mkdir()
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(mirror), "-c", "user.name=t", "-c", "user.email=t@x", *args],
+                              check=True, capture_output=True, text=True).stdout.strip()
+
+    git("init", "-q", "-b", "master")
+    (mirror / "a.txt").write_text("a")
+    git("add", "-A")
+    git("commit", "-q", "-m", "master")
+    master = git("rev-parse", "HEAD")
+    git("checkout", "-q", "-b", "release/2.4")
+    (mirror / "b.txt").write_text("b")
+    git("add", "-A")
+    git("commit", "-q", "-m", "release")
+    release = git("rev-parse", "HEAD")
+    git("checkout", "-q", "master")
+    fetched = []
+    monkeypatch.setattr(repos, "mirror_dir", lambda project, url=None: mirror)
+    monkeypatch.setattr(repos, "fetch", lambda project, url=None, user_id=None: fetched.append(url))
+
+    repo = RepoRegistration(repo_id="monolith", role="monolith", url="https://git/x.git", branch="release/2.4")
+    assert code_graph.sync_ref(projects.DEFAULT, repo, 7) == release != master
+    assert fetched == [None]  # the monolith's mirror, fetched first
+    assert code_graph.sync_ref(projects.DEFAULT, repo.model_copy(update={"branch": None})) == master
+    assert code_graph.sync_ref(projects.DEFAULT, repo.model_copy(update={"branch": "gone"})) == "gone"
+    monkeypatch.setattr(repos, "mirror_dir", lambda project, url=None: tmp_path / "none")
+    assert code_graph.sync_ref(projects.DEFAULT, repo) == "release/2.4"  # the graph resolves it in its copy
+
+
+def test_changing_the_base_branch_brings_the_graph_to_it(client, graph, monkeypatch):
+    synced = []
+    monkeypatch.setattr(code_graph, "sync_now", lambda project, repo_id=None, user_id=None: synced.append(repo_id))
+    before = settings_store.get_project(projects.DEFAULT).get("monolith_branch") or ""
+    try:
+        client.put(f"/api/projects/{projects.DEFAULT}/settings", json={"monolith_branch": "release/2.4"})
+        client.put(f"/api/projects/{projects.DEFAULT}/settings", json={"monolith_branch": "release/2.4"})
+        assert synced == [None]  # once: the second save changed nothing
+    finally:
+        settings_store.update_project(projects.DEFAULT, {"monolith_branch": before})
+
+
+def test_the_catalogues_api_contracts_reach_the_graph_with_their_operations(client, graph):
+    from app.db.models import Contract
+    from app.db.session import session_scope
+
+    spec = """openapi: 3.1.0
+paths:
+  /internal/api/v1/cg-customer/customers/{id}/kyc:
+    get: {operationId: getKyc}
+  /internal/api/v1/cg-customer/loans:
+    post: {operationId: recordLoan}
+    parameters: []
+"""
+    with session_scope() as s:
+        s.merge(Contract(project=projects.DEFAULT, key="cg-customer.kyc", provider="cg-customer", kind="api",
+                         name="KYC", spec=spec, consumers=["cg-loan"], status="provided-by-service"))
+        s.merge(Contract(project=projects.DEFAULT, key="cg-customer.changed", provider="cg-customer", kind="event",
+                         name="Changed", spec="asyncapi: 3.0.0", consumers=[], status="approved"))
+        s.merge(Contract(project=projects.DEFAULT, key="cg-customer.old", provider="cg-customer", kind="api",
+                         name="Old", spec=spec, consumers=[], status="deprecated"))
+    try:
+        found = {c.key: c for c in code_graph.contract_anchors(projects.DEFAULT)}
+        assert "cg-customer.changed" not in found and "cg-customer.old" not in found  # APIs in use only
+        kyc = found["cg-customer.kyc"]
+        assert kyc.status == "provided-by-service" and kyc.consumers == ["cg-loan"]
+        assert sorted((o.verb, o.path, o.operation_id) for o in kyc.operations) == [
+            ("GET", "/internal/api/v1/cg-customer/customers/{id}/kyc", "getKyc"),
+            ("POST", "/internal/api/v1/cg-customer/loans", "recordLoan")]
+
+        Stub.seen.clear()
+        client.post("/api/code-graph/connect")
+        body = _wait_for_anchors(1)[-1]["body"]
+        assert any(c["key"] == "cg-customer.kyc" and len(c["operations"]) == 2 for c in body["contracts"])
+    finally:
+        with session_scope() as s:
+            for key in ("cg-customer.kyc", "cg-customer.changed", "cg-customer.old"):
+                row = s.get(Contract, (projects.DEFAULT, key))
+                if row is not None:
+                    s.delete(row)

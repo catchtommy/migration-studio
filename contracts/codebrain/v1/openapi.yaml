@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Migration Studio Code Brain contract
-  version: 1.7.0-draft
+  version: 1.9.0-draft
   description: |
     The contract between Migration Studio and any Code Brain (code graph service): our own local one or a
     third party's. The Studio reaches a Code Brain only through this contract (backend/app/codebrain/port.py
@@ -35,6 +35,12 @@ paths:
                 project: {type: string}
                 domains: {type: array, items: {$ref: '#/components/schemas/DomainAnchor'}}
                 features: {type: array, items: {$ref: '#/components/schemas/FeatureAnchor'}}
+                contracts:
+                  type: array
+                  description: >-
+                    Since 1.9. The API contracts between domains: they name the calls between repositories
+                    (GET /v1/links) and say what doesn't fit (drift's unserved_operations and undeclared_calls).
+                  items: {$ref: '#/components/schemas/ContractAnchor'}
       responses:
         '200': {description: How they matched the code, content: {application/json: {schema: {$ref: '#/components/schemas/AnchorReport'}}}}
   /v1/features/{domain}/{key}/context:
@@ -109,7 +115,14 @@ paths:
               properties:
                 project: {type: string}
                 repo_id: {type: string}
-                sha: {type: string}
+                sha: {type: string, description: 'A commit, or a branch or tag (its latest commit, fetched first)'}
+                current:
+                  type: boolean
+                  default: false
+                  description: >-
+                    Since 1.8. Make the commit the repository's synced one even when it doesn't follow the synced
+                    one (the project works on another branch now). Without it the synced commit only moves forward:
+                    an older commit (a run's pinned commit) is indexed without becoming the default.
       responses:
         '202': {description: Accepted, content: {application/json: {schema: {$ref: '#/components/schemas/SyncTicket'}}}}
   /v1/status:
@@ -247,7 +260,8 @@ paths:
       summary: Register the repositories the Studio knows (the monolith and each domain's services), by URL; a copy to read if shared
       description: |
         One already registered with the same URL keeps its id (and gets the domain). Without a readable `path` the
-        Code Brain clones its own mirror from the URL. A repository never synced is indexed at its default branch.
+        Code Brain clones its own mirror from the URL. A repository never synced is indexed at its `branch` (since 1.8),
+        else at its default branch.
       operationId: registerRepos
       requestBody:
         required: true
@@ -269,6 +283,12 @@ paths:
                       domain: {type: string, nullable: true}
                       url: {type: string}
                       path: {type: string, nullable: true}
+                      branch:
+                        type: string
+                        nullable: true
+                        description: >-
+                          Since 1.8. The branch the project works on: a repository never synced is indexed at it
+                          (without it, at its default branch).
       responses:
         '200': {description: Registered, content: {application/json: {schema: {$ref: '#/components/schemas/RepoReport'}}}}
   /v1/domains/{domain}/parity:
@@ -364,6 +384,19 @@ paths:
         - {name: sha_b, in: query, required: true, schema: {type: string}}
       responses:
         '200': {description: Changes, content: {application/json: {schema: {$ref: '#/components/schemas/GraphDiff'}}}}
+  /v1/links:
+    get:
+      summary: The calls between the project's repositories over HTTP, each matched to the endpoint that answers it (since 1.9)
+      description: |
+        A method's HTTP call (RestTemplate, RestClient, WebClient, a Feign client) is matched by verb and path to the
+        endpoints of the other repositories: path variables, and the parts of a URL the code builds at run time
+        ({*}), match any segment; a call whose base URL is read at run time matches the end of an endpoint's path
+        (low confidence). Each link names the contract whose operation the endpoint is, if any. The gaps are the
+        drift groups unserved_operations and undeclared_calls: information to review, never a reason to stop a run.
+      operationId: links
+      parameters: [{$ref: '#/components/parameters/Project'}]
+      responses:
+        '200': {description: Links, content: {application/json: {schema: {$ref: '#/components/schemas/Links'}}}}
   /v1/domain-map:
     get:
       summary: The domains (classes legacy, in their module, deprecated; service endpoints), calls between them, shared tables
@@ -565,6 +598,14 @@ components:
             broken_entry_points: {type: array, items: {type: object, required: [key], properties: {key: {type: string}, domain: {type: string}, feature: {type: string}, value: {type: string}}}}
             uncovered_entry_points: {type: array, items: {type: object, required: [key], properties: {key: {type: string}, domain: {type: string}, name: {type: string}, handler: {type: string}, handler_class: {type: string}, citations: {type: array, items: {$ref: '#/components/schemas/Citation'}}}}}
             foreign_writes: {type: array, items: {type: object, required: [key], properties: {key: {type: string}, table: {type: string}, owner: {type: string}, written_by: {type: string}}}}
+            unserved_operations:
+              description: Since 1.9. An operation of a contract its provider is said to provide (provided-by-service, provided-by-monolith) that no endpoint answers there.
+              type: array
+              items: {type: object, required: [key], properties: {key: {type: string}, contract: {type: string}, provider: {type: string}, operation: {type: string}, expected_in: {type: string, enum: [service, monolith]}}}
+            undeclared_calls:
+              description: Since 1.9. A call from one domain's code to another domain's endpoint that no contract covers, or a call to an internal API (/internal/api/...) that nothing answers (endpoint null).
+              type: array
+              items: {type: object, required: [key], properties: {key: {type: string}, caller: {type: string}, from_domain: {type: string, nullable: true}, to_domain: {type: string, nullable: true}, call: {type: string}, endpoint: {type: string, nullable: true}, citations: {type: array, items: {$ref: '#/components/schemas/Citation'}}}}
     EntryPoints:
       allOf:
         - $ref: '#/components/schemas/BrainResult'
@@ -635,6 +676,39 @@ components:
           type: array
           items: {type: string}
           description: '"Class#method" of classes split between domains; before classes (since 1.7, optional)'
+    ContractAnchor:
+      type: object
+      required: [key, provider]
+      properties:
+        key: {type: string}
+        provider: {type: string}
+        kind: {type: string, enum: [api, event, command], default: api}
+        status: {type: string, description: 'proposed | approved | provided-by-monolith | provided-by-service | deprecated'}
+        consumers: {type: array, items: {type: string}}
+        operations:
+          type: array
+          items: {type: object, required: [path], properties: {verb: {type: string, nullable: true}, path: {type: string}, operation_id: {type: string, nullable: true}}}
+    Links:
+      allOf:
+        - $ref: '#/components/schemas/BrainResult'
+        - type: object
+          properties:
+            links:
+              type: array
+              items:
+                type: object
+                properties:
+                  src: {type: string, description: The calling method's ref}
+                  dst: {type: string, description: The endpoint's ref (another repository)}
+                  kind: {type: string, enum: [calls_http]}
+                  confidence: {type: string, enum: [high, low]}
+                  verb: {type: string, nullable: true}
+                  path: {type: string}
+                  contract: {type: string, nullable: true}
+                  from_domain: {type: string, nullable: true}
+                  to_domain: {type: string, nullable: true}
+            unserved_operations: {type: array, items: {type: object}}
+            undeclared_calls: {type: array, items: {type: object}}
     FeatureAnchor:
       type: object
       required: [feature]
@@ -700,8 +774,9 @@ components:
       properties:
         src: {type: string}
         dst: {type: string}
-        kind: {type: string}
+        kind: {type: string, description: 'The code''s edges; calls_http (since 1.9): a call to another repository''s endpoint'}
         confidence: {type: string, enum: [high, low]}
+        contract: {type: string, nullable: true, description: Since 1.9. The contract a calls_http edge is under}
     GraphView:
       allOf:
         - $ref: '#/components/schemas/BrainResult'
@@ -740,7 +815,7 @@ components:
                   classes: {type: object, additionalProperties: {type: integer}, description: 'legacy | module | deprecated | service -> count'}
             links:
               type: array
-              items: {type: object, properties: {from: {type: string}, to: {type: string}, calls: {type: integer}}}
+              items: {type: object, properties: {from: {type: string}, to: {type: string}, calls: {type: integer}, http_calls: {type: integer, description: 'Since 1.9: calls over HTTP between the domains'' code'}}}
             tables:
               type: array
               items: {type: object, properties: {table: {type: string}, domains: {type: array, items: {type: string}}}}

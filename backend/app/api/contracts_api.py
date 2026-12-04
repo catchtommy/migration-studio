@@ -32,4 +32,7 @@ def update_contract(key: str, body: ContractUpdate, db: Session = Depends(get_db
         raise HTTPException(404, "Contract not found")
     contract.status = body.status
     db.commit()
+    from app import code_graph
+
+    code_graph.schedule()  # a provided contract the graph finds no endpoint for is drift: the graph needs the status
     return contracts_store.as_dict(contract)

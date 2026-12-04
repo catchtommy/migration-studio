@@ -171,6 +171,54 @@ export function DriftBody({ drift, canManage, busy, onKnown, onReset }: {
           ),
         }))}
       />
+      <Group
+        title="Contract operations nothing answers"
+        hint="A contract marked as provided whose operation no endpoint answers where it should be: not built yet, a different path, or a status to correct. Information to review; it stops nothing."
+        canManage={canManage}
+        busy={busy}
+        onKnown={onKnown}
+        rows={(drift.unserved_operations ?? []).map((i) => ({
+          key: i.key,
+          what: (
+            <>
+              <code className="text-xs">{i.operation}</code>{" "}
+              <span className="text-xs text-subtle">
+                {i.contract} · expected in the {i.expected_in === "service" ? `${i.provider} service` : "monolith"}
+              </span>
+            </>
+          ),
+          fix: (
+            <Link className={link} to="/contracts">
+              Review the contract
+            </Link>
+          ),
+        }))}
+      />
+      <Group
+        title="Calls between domains no contract covers"
+        hint="Code calling another domain's endpoint over HTTP without a contract for it, or an internal API nothing answers: add the contract, or mark it as known. Information to review; it stops nothing."
+        canManage={canManage}
+        busy={busy}
+        onKnown={onKnown}
+        rows={(drift.undeclared_calls ?? []).map((i) => ({
+          key: i.key,
+          what: (
+            <>
+              <code className="text-xs">{i.call}</code>{" "}
+              <span className="text-xs text-subtle">
+                from {i.caller}
+                {i.from_domain ? ` (${i.from_domain})` : ""}
+                {i.endpoint ? ` → ${i.endpoint}${i.to_domain ? ` (${i.to_domain})` : ""}` : " → nothing answers it"}
+              </span>
+            </>
+          ),
+          fix: (
+            <Link className={link} to="/contracts">
+              Contracts
+            </Link>
+          ),
+        }))}
+      />
     </div>
   );
 }

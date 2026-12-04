@@ -13,7 +13,7 @@ from codebrain import indexer
 from codebrain.db import Anchor, DomainState, Edge, Manifest, Node, Repo, Snapshot, session
 
 log = logging.getLogger(__name__)
-CONTRACT_VERSION = "1.7.0"  # contracts/codebrain/v1/openapi.yaml, as this Code Brain answers it
+CONTRACT_VERSION = "1.9.0"  # contracts/codebrain/v1/openapi.yaml, as this Code Brain answers it
 
 PROVIDER = "local"
 FORWARD = ("routes_to", "calls", "executes", "reads", "writes", "renders")
@@ -720,7 +720,10 @@ def task_pack(project: str, run_id: str, stage: str, feature: dict, sha: str | N
 
 # --- the Studio's domains and features ------------------------------------------------------------------------------
 
-def register_anchors(project: str, domains: list[dict], features: list[dict]) -> dict:
+def register_anchors(project: str, domains: list[dict], features: list[dict],
+                     contracts: list[dict] | None = None) -> dict:
+    """The Studio's domains, features and (since 1.9) the contracts between domains: each contract's provider,
+    status and consumers, and its operations (verb and path), which name the calls between repositories (links.py)."""
     with session() as s:
         s.query(Anchor).filter(Anchor.project == project).delete()
         rows = []
@@ -742,6 +745,14 @@ def register_anchors(project: str, domains: list[dict], features: list[dict]) ->
             ref = f["feature"]
             rows += [Anchor(project=project, domain=ref["domain"], feature=ref["key"], kind="entry_point", value=v)
                      for v in f.get("entry_points") or []]
+        for c in contracts or []:
+            rows.append(Anchor(project=project, domain=c["provider"], feature=c["key"], kind="contract",
+                               value=c.get("status") or "approved"))
+            rows += [Anchor(project=project, domain=c["provider"], feature=c["key"], kind="contract_use", value=d)
+                     for d in c.get("consumers") or []]
+            rows += [Anchor(project=project, domain=c["provider"], feature=c["key"], kind="contract_op",
+                            value=f"{(o.get('verb') or '*').upper()} {o['path']}"[:1024])
+                     for o in c.get("operations") or [] if o.get("path")]
         s.add_all(rows)
         s.flush()
         graphs, _ = _graphs(s, project, "monolith")
@@ -785,8 +796,9 @@ _syncing: set[tuple[str, str, str]] = set()
 _syncing_lock = threading.Lock()
 
 
-def sync(project: str, repo_id: str, sha: str, wait: bool = False) -> dict:
-    """Index the repository at the commit, in the background (CI doesn't wait for it): its status says when done."""
+def sync(project: str, repo_id: str, sha: str, wait: bool = False, current: bool = False) -> dict:
+    """Index the repository at the commit, in the background (CI doesn't wait for it): its status says when done.
+    `current`: the commit becomes the graph's synced one even when it doesn't follow it (the project's branch)."""
     with session() as s:
         if s.execute(select(Repo).where(Repo.project == project, Repo.repo_id == repo_id)).scalar() is None:
             return _result(False, f"Unknown repository {repo_id!r}", accepted=False, repo_id=repo_id, sha=sha)
@@ -798,7 +810,7 @@ def sync(project: str, repo_id: str, sha: str, wait: bool = False) -> dict:
 
     def work():
         try:
-            indexer.index(project, repo_id, sha)
+            indexer.index(project, repo_id, sha, current=current)
         except Exception:  # noqa: BLE001 - recorded on the repository (status shows it)
             pass
         else:
@@ -821,13 +833,14 @@ def _same_url(a: str | None, b: str | None) -> bool:
 
 
 def register_repos(project: str, repos: list[dict]) -> dict:
-    """Register (or update) repositories the Studio knows about: {repo_id, role, domain, url, path}. One already
+    """Register (or update) repositories the Studio knows about: {repo_id, role, domain, url, path, branch}. One already
     registered with the same URL keeps its id (and its own copy, if it was registered by hand with one).
 
     Otherwise the Code Brain keeps its own mirror, under CODEBRAIN_DATA_DIR/repos, and never writes to anyone else's:
     cloned from `path` (the Studio's mirror on a shared disk: no credentials needed) or else from the URL, with the URL
     as a second remote so a merge the Studio hasn't fetched yet can still be fetched. Cloning runs in the background
-    (status "cloning"), then the default branch is indexed; a failure shows in the repository's status."""
+    (status "cloning"), then the project's `branch` is indexed (the default branch without one); a failure shows in
+    the repository's status."""
     from pathlib import Path
 
     from codebrain import config, gitsrc
@@ -835,6 +848,7 @@ def register_repos(project: str, repos: list[dict]) -> dict:
     results, to_clone, to_sync = [], [], []
     for r in repos:
         repo_id, role, url = r["repo_id"], r.get("role") or "service", r.get("url") or ""
+        branch = (r.get("branch") or "").strip() or "HEAD"  # what a repository never synced is indexed at
         given = r.get("path") or ""
         source = given if given and Path(given).exists() else url
         with session() as s:
@@ -844,7 +858,7 @@ def register_repos(project: str, repos: list[dict]) -> dict:
                 existing.role, existing.url = role, url or existing.url
                 existing.domain = r.get("domain") or existing.domain
                 if existing.synced_sha is None and existing.sync_status != "syncing":
-                    to_sync.append(existing.repo_id)
+                    to_sync.append((existing.repo_id, branch))
                 results.append({"repo_id": existing.repo_id, "url": url, "status": "updated", "message": ""})
                 continue
             if not source:
@@ -860,14 +874,14 @@ def register_repos(project: str, repos: list[dict]) -> dict:
             existing.domain = r.get("domain") or existing.domain
             if own.exists():
                 if existing.synced_sha is None:
-                    to_sync.append(final_id)
+                    to_sync.append((final_id, branch))
                 results.append({"repo_id": final_id, "url": url, "status": "updated", "message": ""})
             else:
                 existing.sync_status, existing.sync_error = "cloning", None
-                to_clone.append((final_id, source, url, own))
+                to_clone.append((final_id, source, url, own, branch))
                 results.append({"repo_id": final_id, "url": url, "status": "cloning", "message": ""})
 
-    def clone(repo_id: str, source: str, url: str, own: Path) -> None:
+    def clone(repo_id: str, source: str, url: str, own: Path, branch: str) -> None:
         try:
             gitsrc.clone_mirror(source, own)
             if url and source != url:
@@ -877,12 +891,12 @@ def register_repos(project: str, repos: list[dict]) -> dict:
                 row = s.execute(select(Repo).where(Repo.project == project, Repo.repo_id == repo_id)).scalar()
                 row.sync_status, row.sync_error = "failed", f"Couldn't clone {source}: {e}"[:4000]
             return
-        sync(project, repo_id, "HEAD", wait=True)
+        sync(project, repo_id, branch, wait=True)
 
     for job in to_clone:
         threading.Thread(target=clone, args=job, name=f"clone-{job[0]}", daemon=True).start()
-    for repo_id in to_sync:
-        sync(project, repo_id, "HEAD")
+    for repo_id, branch in to_sync:
+        sync(project, repo_id, branch)
     failed = [r for r in results if r["status"] == "failed"]
     return _result(not failed or len(failed) < len(results),
                    "; ".join(f"{r['repo_id']}: {r['message']}" for r in failed), repos=results)

@@ -28,6 +28,21 @@ Then point the Studio at it: project settings `codebrain_provider=http`, `codebr
 `STUDIO_CODEBRAIN_TOKEN` in the backend's environment when a token is set. CI calls `POST /v1/sync` with the merge
 commit after each merge; only the files that changed are parsed again.
 
+Each of the project's repositories (the monolith, and each domain's services) is its own graph. Calls between them
+are found from the code: a method's HTTP call (RestTemplate, RestClient, WebClient, a Feign client) is matched by verb
+and path to the endpoint that answers it in another repository (`GET /v1/links`; a call whose base URL comes from
+configuration matches the end of the endpoint's path, with low confidence). The neighbours, a path, a feature's flow
+and the domain map follow these calls. The API contracts the Studio registers with its anchors name the calls they
+cover; what doesn't fit them shows with drift (`unserved_operations`: a provided contract's operation nothing answers;
+`undeclared_calls`: a call between domains no contract covers, or an internal API call nothing answers). These are
+there to review: nothing stops a run because of them.
+
+A modernised service's JPA is read like iBatis SQL: an `@Entity`'s table (`@Table`, else Spring Boot's naming,
+`LoanApplication` → `LOAN_APPLICATION`, plus its secondary, join and collection tables), a Spring Data repository's
+declared queries (`@Query`, native or JPQL, `@Modifying`, derived `findBy…`/`deleteBy…`) and the CRUD methods it
+inherits (`save`, `findById`, `delete`…), and `EntityManager` calls (`persist`, `merge`, `remove`, `find`,
+`createQuery`).
+
 The answers that read the whole graph (the code map, drift and the domain map) are worked out once per commit and
 set of registered domains, and kept in memory. After a sync, and after the Studio registers its domains, the Code
 Brain works them out in the background, so the Code Graph pages answer straight away instead of waiting (or timing

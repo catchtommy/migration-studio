@@ -6,6 +6,7 @@ and reads, grouped by community detection (Louvain, fixed seed: the same commit 
 from all over (results, utilities, DTOs) would glue everything into one cluster, so it is set apart as shared. The
 clusters are a starting point with evidence, not the answer: people decide the boundaries at the gate."""
 
+import logging
 import re
 from collections import Counter, defaultdict
 
@@ -32,6 +33,7 @@ RESOLUTION = float(_env("CODEBRAIN_CLUSTER_RESOLUTION", "0.6"))  # below 1: fewe
 SHOW = {"classes": 12, "entry_points": 10, "packages": 6, "writes": 15, "reads": 10, "depends_on": 6}
 MAX_CLUSTERS = 60
 MAX_ENTRIES = 300
+log = logging.getLogger(__name__)
 _maps: dict[tuple, dict] = {}  # (project, repo, commit, when indexed) -> its code map (node ids are that index's)
 GENERIC = {"controller", "service", "impl", "dao", "mapper", "dto", "param", "result", "vo", "po", "bo", "entity",
            "model", "example", "criteria", "util", "utils", "helper", "manager", "config", "action", "form", "bean",
@@ -390,11 +392,26 @@ def drift(project: str, sha: str | None = None) -> dict:
                                   "the approved domains", **_EMPTY)
         g = graphs[0]
         key = (project, g.repo.repo_id, g.snap.sha, str(g.snap.finished_at), tuple(anchors))
-        return _result(True, note, g.snap.sha, **once(_drift, key, lambda: _measure(g, anchors)))
+        found = once(_drift, key, lambda: _measure(g, anchors))
+    return _result(True, note, g.snap.sha, **found, **_contract_gaps(project))
+
+
+def _contract_gaps(project: str) -> dict:
+    """The contracts' gaps (links.py): operations their provider doesn't answer, calls no contract covers. Shown
+    with drift to review; a graph that can't work them out shows none."""
+    from codebrain import links
+
+    try:
+        found = links.links(project)
+    except Exception:  # noqa: BLE001 - drift without them
+        log.exception("Working out the calls between %s's repositories failed", project)
+        return {"unserved_operations": [], "undeclared_calls": []}
+    return {"unserved_operations": found.get("unserved_operations") or [],
+            "undeclared_calls": found.get("undeclared_calls") or []}
 
 
 _EMPTY = {"unowned_packages": [], "unowned_tables": [], "broken_entry_points": [], "uncovered_entry_points": [],
-          "foreign_writes": []}
+          "foreign_writes": [], "unserved_operations": [], "undeclared_calls": []}
 
 
 def _measure(g, anchors: list[tuple[str, str, str, str]]) -> dict:

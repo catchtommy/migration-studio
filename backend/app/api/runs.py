@@ -355,6 +355,8 @@ def decide(run_id: str, body: Decision, db: Session = Depends(get_db),
         if recorded:
             emit(run_id, "artifact", f"Recorded {recorded} cross-domain decision(s) in the contracts catalogue",
                  gate["gate"])
+        if linked or recorded:
+            code_graph.schedule()  # the graph names the calls between repositories by the contracts
         try:
             summary = discovery_store.record_approved(run_id, list(gate["reviews"]), replace=body.replace)
         except contracts_store.InvalidDocument as e:

@@ -120,11 +120,12 @@ def _resolve(s, repo: Repo, repo_path: Path, ref: str) -> str:
         raise IndexingError(message) from e
 
 
-def _advance(repo: Repo, repo_path: Path, sha: str) -> None:
+def _advance(repo: Repo, repo_path: Path, sha: str, current: bool = False) -> None:
     """The repository's synced commit moves forward only: indexing an older commit (a run's pinned commit, a release
-    branch) adds its snapshot without making the graph's default answers older."""
-    current = repo.synced_sha
-    if current is None or current == sha or gitsrc.is_ancestor(repo_path, current, sha):
+    branch) adds its snapshot without making the graph's default answers older. With `current`, the commit becomes
+    the synced one whatever came before (the project works on another branch now)."""
+    synced = repo.synced_sha
+    if current or synced is None or synced == sha or gitsrc.is_ancestor(repo_path, synced, sha):
         repo.synced_sha = sha
     repo.sync_status, repo.sync_error = "synced", None
 
@@ -133,14 +134,15 @@ _repo_locks: dict[tuple[str, str], threading.Lock] = {}
 _repo_locks_guard = threading.Lock()
 
 
-def index(project: str, repo_id: str, ref: str) -> dict:
+def index(project: str, repo_id: str, ref: str, current: bool = False) -> dict:
     """Index the repository at a commit (or a branch/tag, resolved to its commit). Returns the snapshot's stats.
     One commit of a repository at a time: two merges synced together share the files they both add, which the
-    second then finds parsed (instead of both inserting them)."""
+    second then finds parsed (instead of both inserting them). `current`: the commit becomes the synced one even when
+    it doesn't follow the synced one (_advance)."""
     with _repo_locks_guard:
         lock = _repo_locks.setdefault((project, repo_id), threading.Lock())
     with lock:
-        return _index(project, repo_id, ref)
+        return _index(project, repo_id, ref, current)
 
 
 def _parsed_by_older(s, snapshot_id: int) -> bool:
@@ -150,7 +152,7 @@ def _parsed_by_older(s, snapshot_id: int) -> bool:
         Manifest.snapshot_id == snapshot_id, Blob.parser != PARSER_VERSION).limit(1)).first() is not None
 
 
-def _index(project: str, repo_id: str, ref: str) -> dict:
+def _index(project: str, repo_id: str, ref: str, current: bool = False) -> dict:
     with session() as s:
         repo = s.execute(select(Repo).where(Repo.project == project, Repo.repo_id == repo_id)).scalar()
         if repo is None:
@@ -159,7 +161,7 @@ def _index(project: str, repo_id: str, ref: str) -> dict:
         sha = _resolve(s, repo, repo_path, ref)
         snap = s.execute(select(Snapshot).where(Snapshot.repo_pk == repo.id, Snapshot.sha == sha)).scalar()
         if snap is not None and snap.status == "ready" and not _parsed_by_older(s, snap.id):
-            _advance(repo, repo_path, sha)
+            _advance(repo, repo_path, sha, current)
             return {"sha": sha, **(snap.stats or {}), "reused": True}
         if snap is None:
             snap = Snapshot(repo_pk=repo.id, sha=sha)
@@ -181,7 +183,7 @@ def _index(project: str, repo_id: str, ref: str) -> dict:
             stats = {"files": len(manifest), "parsed": parsed, **resolve_snapshot(s, snap_id)}
             snap = s.get(Snapshot, snap_id)
             snap.status, snap.stats, snap.finished_at = "ready", stats, utcnow()
-            _advance(s.get(Repo, repo_pk), repo_path, sha)
+            _advance(s.get(Repo, repo_pk), repo_path, sha, current)
         return {"sha": sha, **stats, "reused": False}
     except Exception as e:
         with session() as s:

@@ -54,10 +54,27 @@ class FeatureAnchor(BaseModel):
     tables: list[str] = Field(default_factory=list)
 
 
+class ContractOperation(BaseModel):
+    verb: str | None = None
+    path: str
+    operation_id: str | None = None
+
+
+class ContractAnchor(BaseModel):
+    """A contract between domains (since 1.9): what names the calls between repositories."""
+    key: str
+    provider: str
+    kind: str = "api"
+    status: str = "approved"  # proposed | approved | provided-by-monolith | provided-by-service | deprecated
+    consumers: list[str] = Field(default_factory=list)
+    operations: list[ContractOperation] = Field(default_factory=list)
+
+
 class Anchors(BaseModel):
     project: str
     domains: list[DomainAnchor]
     features: list[FeatureAnchor]
+    contracts: list[ContractAnchor] = Field(default_factory=list)
 
 
 class TaskPackAsk(BaseModel):
@@ -79,6 +96,7 @@ class SyncAsk(BaseModel):
     project: str
     repo_id: str
     sha: str
+    current: bool = False  # the commit becomes the synced one even when it doesn't follow it (since 1.8)
 
 
 class RepoIn(BaseModel):
@@ -96,6 +114,7 @@ class RepoRegistration(BaseModel):
     domain: str | None = None
     url: str = ""
     path: str | None = None  # a copy this service can read; else it clones one from the URL
+    branch: str | None = None  # the branch the project works on: indexed first instead of the default (since 1.8)
 
 
 class ReposIn(BaseModel):
@@ -114,7 +133,8 @@ guard = [Depends(authorised)]
 @app.put("/v1/anchors", dependencies=guard)
 def register_anchors(body: Anchors) -> dict:
     return query.register_anchors(body.project, [d.model_dump() for d in body.domains],
-                                  [f.model_dump() for f in body.features])
+                                  [f.model_dump() for f in body.features],
+                                  [c.model_dump() for c in body.contracts if c.kind == "api"])
 
 
 @app.get("/v1/features/{domain}/{key}/context", dependencies=guard)
@@ -209,7 +229,7 @@ def resolve(body: ResolveAsk) -> dict:
 
 @app.post("/v1/sync", dependencies=guard, status_code=202)
 def sync(body: SyncAsk) -> dict:
-    return query.sync(body.project, body.repo_id, body.sha)
+    return query.sync(body.project, body.repo_id, body.sha, current=body.current)
 
 
 @app.get("/v1/status", dependencies=guard)
@@ -266,6 +286,14 @@ def cluster_members(body: MembersAsk) -> dict:
 def owners(body: OwnersAsk) -> dict:
     from codebrain import discovery
     return discovery.owners(body.project, body.refs, body.sha)
+
+
+@app.get("/v1/links", dependencies=guard)
+def calls_between_repositories(project: str) -> dict:
+    """The calls between the project's repositories (HTTP, matched to the endpoints that answer them), each with
+    the contract it is under, and the contract gaps (since 1.9)."""
+    from codebrain import links
+    return links.links(project)
 
 
 @app.get("/v1/discovery/drift", dependencies=guard)

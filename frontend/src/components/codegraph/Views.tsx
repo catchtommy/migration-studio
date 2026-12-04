@@ -232,14 +232,21 @@ export function DomainMapBody({ map }: { map: DomainMap }) {
   if (!map.available) return <p className="text-sm text-subtle">{map.message}</p>;
   const stage = (c: DomainMap["domains"][number]["classes"]) =>
     (c.service ?? 0) > 0 && (c.deprecated ?? 0) > 0 ? "deprecated" : (c.service ?? 0) > 0 ? "service" : (c.module ?? 0) > 0 ? "module" : "legacy";
-  const most = Math.max(1, ...map.links.map((l) => l.calls));
+  const total = (l: DomainMap["links"][number]) => l.calls + (l.http_calls ?? 0);
+  const most = Math.max(1, ...map.links.map(total));
   return (
     <div className="space-y-4">
       <GraphCanvas
         layout="circle"
         height={420}
         nodes={map.domains.map((d) => ({ id: d.key, label: d.key, lifecycle: stage(d.classes), size: 24 + Math.min(40, Math.sqrt((d.classes.legacy ?? 0) + (d.classes.module ?? 0)) * 3) }))}
-        edges={map.links.map((l) => ({ id: `${l.from}>${l.to}`, source: l.from, target: l.to, label: String(l.calls), width: 1 + (4 * l.calls) / most }))}
+        edges={map.links.map((l) => ({
+          id: `${l.from}>${l.to}`,
+          source: l.from,
+          target: l.to,
+          label: l.http_calls ? `${l.calls} + ${l.http_calls} over HTTP` : String(l.calls),
+          width: 1 + (4 * total(l)) / most,
+        }))}
       />
       <table className="w-full text-left text-sm">
         <thead className="text-xs text-subtle">

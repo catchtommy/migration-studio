@@ -41,6 +41,35 @@ def _edge(e: Edge, g: _Graph) -> dict:
             "confidence": e.confidence}
 
 
+def _across(s, project: str, refs: set[str], direction: str = "both") -> tuple[list[dict], list[dict]]:
+    """The calls between repositories (links.py) leaving these nodes (out), reaching them (in), or both: the
+    other end's node and the link, as the view shows nodes and edges. Never fails the view it is added to."""
+    from codebrain import links
+
+    try:
+        found = links.touching(project, refs)
+    except Exception:  # noqa: BLE001 - the view without the calls between repositories
+        return [], []
+    found = [link for link in found if (direction in ("out", "both") and link["src"] in refs)
+             or (direction in ("in", "both") and link["dst"] in refs)]
+    others = {end for link in found for end in (link["src"], link["dst"]) if end not in refs}
+    graphs = {g.repo.repo_id: g for g in _all_graphs(s, project)}
+    nodes = []
+    by_repo: dict[str, list[int]] = defaultdict(list)
+    for other in others:
+        parsed = _parse(other)
+        if parsed and parsed[0] in graphs:
+            by_repo[parsed[0]].append(parsed[1])
+    for repo, ids in by_repo.items():
+        g = graphs[repo]
+        found_nodes = g.by_id(ids)
+        g.prefetch(found_nodes.values())
+        nodes += [_node(g, n) for n in found_nodes.values()]
+    edges = [{"src": link["src"], "dst": link["dst"], "kind": "calls_http", "confidence": link["confidence"],
+              **({"contract": link["contract"]} if link.get("contract") else {})} for link in found]
+    return nodes, edges
+
+
 def _parse(ref: str) -> tuple[str, int] | None:
     repo, _, nid = (ref or "").rpartition(":")
     return (repo, int(nid)) if repo and nid.isdigit() else None
@@ -117,8 +146,13 @@ def neighbors(project: str, ref: str, direction: str = "both", kinds: list[str] 
         g.prefetch(nodes.values())
         kept = [e for e in edges.values() if e.src in nodes and e.dst in nodes]
         cut = len(nodes) >= LIMIT
+        if "calls" in kinds:  # and the calls over HTTP to (or from) another repository
+            more_nodes, more_edges = _across(s, project, {f"{g.repo.repo_id}:{n}" for n in nodes}, direction)
+        else:
+            more_nodes, more_edges = [], []
         return _result(True, f"Cut at {LIMIT} nodes: expand from a node to see more" if cut else "", g.snap.sha,
-                       nodes=[_node(g, n) for n in nodes.values()], edges=[_edge(e, g) for e in kept])
+                       nodes=[_node(g, n) for n in nodes.values()] + more_nodes,
+                       edges=[_edge(e, g) for e in kept] + more_edges)
 
 
 def subgraph(project: str, domain: str, key: str, sha: str | None = None) -> dict:
@@ -144,6 +178,9 @@ def subgraph(project: str, domain: str, key: str, sha: str | None = None) -> dic
             out_nodes += [{**_node(g, n), "depth": depth[nid], "entry": nid in {x.id for x in starts}}
                           for nid, n in nodes.items()]
             out_edges += [_edge(e, g) for e in edges if e.src in nodes and e.dst in nodes]
+            more_nodes, more_edges = _across(s, project, {f"{g.repo.repo_id}:{n}" for n in nodes}, "out")
+            out_nodes += [{**n, "depth": None, "entry": False} for n in more_nodes]
+            out_edges += more_edges
         message = "; ".join(filter(None, [note, ("Entry points not found: " + ", ".join(sorted(set(missing))))
                                           if missing else ""]))
         return _result(bool(out_nodes), message, graphs[0].snap.sha, nodes=out_nodes, edges=out_edges)
@@ -160,37 +197,74 @@ def path(project: str, src: str, dst: str, max_hops: int = 8, kinds: list[str] |
         if a is None or b is None:
             return _result(False, "Both nodes must be in the graph", nodes=[], edges=[])
         if g.repo.repo_id != g2.repo.repo_id:
-            return _result(False, "The nodes are in different repositories: their code connects through HTTP, not "
-                                  "through the graph's edges", nodes=[], edges=[])
-        back: dict[int, tuple[int, Edge] | None] = {a.id: None}
-        frontier, found = [a.id], a.id == b.id
-        for _ in range(max(1, min(max_hops, 12))):
-            if found or not frontier:
-                break
-            step: list[int] = []
-            moves = [(e, e.dst) for e in g.edges(frontier, kinds)]
-            if undirected:
-                moves += [(e, e.src) for e in g.edges(frontier, kinds, reverse=True)]
-            for e, nxt in moves:
-                if nxt not in back:
-                    back[nxt] = ((e.src if nxt == e.dst else e.dst), e)
-                    step.append(nxt)
-                    if nxt == b.id:
-                        found = True
-                        break
-            frontier = step
-        if not found:
+            return _across_path(s, project, g, a, g2, b, max_hops, kinds, undirected)
+        found_path = _shortest(g, a, b, max_hops, kinds, undirected)
+        if found_path is None:
             return _result(False, f"No path within {max_hops} steps", g.snap.sha, nodes=[], edges=[])
-        chain, edges, at = [b.id], [], b.id
-        while back[at] is not None:
-            prev, e = back[at]
-            edges.append(e)
-            chain.append(prev)
-            at = prev
+        chain, edges = found_path
         nodes = g.by_id(chain)
-        return _result(True, "", g.snap.sha, nodes=[_node(g, nodes[i]) for i in reversed(chain)],
-                       edges=[_edge(e, g) for e in reversed(edges)])
+        return _result(True, "", g.snap.sha, nodes=[_node(g, nodes[i]) for i in chain],
+                       edges=[_edge(e, g) for e in edges])
 
+
+def _across_path(s, project, g, a, g2, b, max_hops, kinds, undirected) -> dict:
+    """A path from a node in one repository to one in another: within the first to a call over HTTP, the call, and
+    within the second from the endpoint it reaches (links.py). The shortest such."""
+    from codebrain import links
+
+    best = None
+    for link in links.links(project).get("links") or []:
+        src, dst = _parse(link["src"]), _parse(link["dst"])
+        if not src or not dst or src[0] != g.repo.repo_id or dst[0] != g2.repo.repo_id:
+            continue
+        first = _shortest(g, a, s.get(Node, src[1]), max_hops, kinds, undirected)
+        second = _shortest(g2, s.get(Node, dst[1]), b, max_hops, kinds, undirected) if first else None
+        if first and second and (best is None or len(first[0]) + len(second[0]) < best[0]):
+            best = (len(first[0]) + len(second[0]), first, second, link)
+    if best is None:
+        return _result(False, "No path: the nodes are in different repositories, and no call over HTTP from the "
+                              "first's code to the second's is on the way", nodes=[], edges=[])
+    _, (chain1, edges1), (chain2, edges2), link = best
+    n1, n2 = g.by_id(chain1), g2.by_id(chain2)
+    return _result(True, "", g2.snap.sha,
+                   nodes=[_node(g, n1[i]) for i in chain1] + [_node(g2, n2[i]) for i in chain2],
+                   edges=[_edge(e, g) for e in edges1] + [{"src": link["src"], "dst": link["dst"], "kind": "calls_http",
+                                                          "confidence": link["confidence"],
+                                                          **({"contract": link["contract"]} if link.get("contract")
+                                                             else {})}]
+                   + [_edge(e, g2) for e in edges2])
+
+
+def _shortest(g, a, b, max_hops, kinds, undirected) -> tuple[list[int], list] | None:
+    """The shortest path from a to b within one repository: (node ids in order, edges in order), or None."""
+    if a is None or b is None:
+        return None
+    back: dict[int, tuple[int, Edge] | None] = {a.id: None}
+    frontier, found = [a.id], a.id == b.id
+    for _ in range(max(1, min(max_hops, 12))):
+        if found or not frontier:
+            break
+        step: list[int] = []
+        moves = [(e, e.dst) for e in g.edges(frontier, kinds)]
+        if undirected:
+            moves += [(e, e.src) for e in g.edges(frontier, kinds, reverse=True)]
+        for e, nxt in moves:
+            if nxt not in back:
+                back[nxt] = ((e.src if nxt == e.dst else e.dst), e)
+                step.append(nxt)
+                if nxt == b.id:
+                    found = True
+                    break
+        frontier = step
+    if not found:
+        return None
+    chain, edges, at = [b.id], [], b.id
+    while back[at] is not None:
+        prev, e = back[at]
+        edges.append(e)
+        chain.append(prev)
+        at = prev
+    return list(reversed(chain)), list(reversed(edges))
 
 def diff(project: str, repo: str, sha_a: str, sha_b: str) -> dict:
     """What changed between two indexed commits of a repository: files added, removed and changed, with the types
@@ -248,10 +322,10 @@ def domain_map(project: str) -> dict:
             select(DomainState).where(DomainState.project == project)).scalars())
         key = (project, tuple((g.repo.repo_id, g.snap.sha, str(g.snap.finished_at)) for g in graphs),
                tuple(owners), tuple(states))
-        return once(_maps, key, lambda: _domain_map(anchors, graphs))
+        return once(_maps, key, lambda: _domain_map(anchors, graphs, project))
 
 
-def _domain_map(anchors, graphs) -> dict:
+def _domain_map(anchors, graphs, project: str | None = None) -> dict:
     """domain_map's answer, worked out from the graph (inside the request's session)."""
     prefixes = sorted(((a.value, a.domain, a.kind) for a in anchors), key=lambda p: -len(p[0]))
     counts: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
@@ -288,11 +362,20 @@ def _domain_map(anchors, graphs) -> dict:
             table = tables.get(e.dst)
             if table is not None:
                 table_users[table.fqn] |= runs[e.src]
+    http: dict[tuple[str, str], int] = {}
+    if project:  # and the calls over HTTP between the domains' services and the monolith (links.py)
+        from codebrain import links as between
+
+        try:
+            http = between.by_domain(project)
+        except Exception:  # noqa: BLE001 - the map without them
+            http = {}
+    pairs = set(links) | set(http)
     domains = sorted({d for _, d, _ in prefixes} | set(counts))
     return _result(True, "", sha,
                    domains=[{"key": d, "classes": dict(counts.get(d, {}))} for d in domains],
-                   links=[{"from": a, "to": b, "calls": n} for (a, b), n in sorted(links.items(),
-                                                                                   key=lambda kv: -kv[1])],
+                   links=[{"from": a, "to": b, "calls": links.get((a, b), 0), "http_calls": http.get((a, b), 0)}
+                          for (a, b) in sorted(pairs, key=lambda k: -(links.get(k, 0) + http.get(k, 0)))],
                    tables=[{"table": t, "domains": sorted(ds)} for t, ds in sorted(table_users.items())
                            if len(ds) > 1])
 

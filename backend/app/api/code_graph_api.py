@@ -59,7 +59,7 @@ def check() -> dict:
 
 @router.post("/repos/{repo_id}/sync", status_code=202)
 def sync_now(repo_id: str, user=Depends(require("domains.manage"))) -> dict:
-    """Bring a repository's graph up to its default branch now (the Studio's mirror is fetched first); the
+    """Bring a repository's graph up to the project's branch now (the Studio's mirror is fetched first); the
     repository's status shows how it goes."""
     project = projects.current()
     if not code_graph.enabled(project):

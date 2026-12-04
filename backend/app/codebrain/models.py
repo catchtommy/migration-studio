@@ -154,6 +154,24 @@ class FeatureAnchor(BaseModel):
     tables: list[str] = Field(default_factory=list)
 
 
+class ContractOperation(BaseModel):
+    verb: str | None = None
+    path: str
+    operation_id: str | None = None
+
+
+class ContractAnchor(BaseModel):
+    """An API contract between domains, as the graph is told it (contract 1.9): it names the calls between
+    repositories, and what doesn't fit them is drift to review."""
+
+    key: str
+    provider: str
+    kind: str = "api"
+    status: str = "approved"
+    consumers: list[str] = Field(default_factory=list)
+    operations: list[ContractOperation] = Field(default_factory=list)
+
+
 class UnresolvedAnchor(BaseModel):
     feature: FeatureRef | None = None  # None: a domain's package or table
     domain: str | None = None
@@ -207,8 +225,9 @@ class GraphNode(CodeFact):
 class GraphEdge(BaseModel):
     src: str
     dst: str
-    kind: str
+    kind: str  # the code's edges; calls_http (1.9): a call to another repository's endpoint
     confidence: Literal["high", "low"] = "high"
+    contract: str | None = None  # the contract a calls_http edge is under
 
 
 class GraphView(BrainResult):
@@ -233,7 +252,7 @@ class GraphDiff(BrainResult):
 
 class DomainMapResult(BrainResult):
     domains: list[dict] = Field(default_factory=list)  # {"key", "classes": {lifecycle: count}}
-    links: list[dict] = Field(default_factory=list)  # {"from", "to", "calls"}
+    links: list[dict] = Field(default_factory=list)  # {"from", "to", "calls", "http_calls" (1.9)}
     tables: list[dict] = Field(default_factory=list)  # {"table", "domains"}
 
 
@@ -298,6 +317,9 @@ class DriftResult(BrainResult):
     broken_entry_points: list[dict] = Field(default_factory=list)  # {key, domain, feature, value}: matches no code
     uncovered_entry_points: list[dict] = Field(default_factory=list)  # {key, domain, name, handler, citations}
     foreign_writes: list[dict] = Field(default_factory=list)  # {key, table, owner, written_by}
+    # contract 1.9: a provided contract's operation nothing answers; a call between domains no contract covers
+    unserved_operations: list[dict] = Field(default_factory=list)  # {key, contract, provider, operation, expected_in}
+    undeclared_calls: list[dict] = Field(default_factory=list)  # {key, caller, from_domain, to_domain, call, endpoint}
 
 
 class ClusterMembers(BrainResult):
@@ -318,6 +340,7 @@ class RepoRegistration(BaseModel):
     domain: str | None = None
     url: str = ""
     path: str | None = None  # a copy the Code Brain can read (the Studio's mirror on a shared disk)
+    branch: str | None = None  # the branch the project works on: what a repository never synced is indexed at (1.8)
 
 
 class RepoReport(BrainResult):

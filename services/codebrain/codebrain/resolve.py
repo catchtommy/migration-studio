@@ -1,7 +1,8 @@
 """Turning a commit's references into edges: which class a type name means (imports, same package, nested, then a
 unique simple name), which method a call reaches (the receiver's declared type, up the superclasses; through an
 interface to its only implementation; a MyBatis mapper interface to its SQL statement), which statement an iBatis
-call names, which handler a URL routes to, and the tables SQL reads and writes.
+call names, which handler a URL routes to, and the tables SQL reads and writes (for JPA: an entity's table, and a
+repository's inherited CRUD methods to the statements they run).
 
 An edge found by a guess (a unique simple name, a method name unique in the code, an interface with several
 implementations) is marked low confidence."""
@@ -36,11 +37,22 @@ class _Snapshot:
         self.views: list[tuple[str, int]] = []  # (path, node) of JSPs
         self.endpoints: dict[str, list[int]] = defaultdict(list)  # URL path -> endpoints (GET, POST, ...)
         self.wiring: dict[tuple[str, str], str] = {}  # (class, field) -> class Spring XML wires into it
+        # JPA: an entity's name (as JPQL and the parser name it, upper case) -> (its table, the other tables it is
+        # stored in); a repository interface -> its entity
+        self.entities: dict[str, tuple[str, list[str]]] = {}
+        self.repositories: dict[str, str] = {}
         for nid, n in self.nodes.items():
             if n.kind in TYPES:
                 self.classes[n.fqn] = nid
                 self.kind_of[n.fqn] = n.kind
                 self.by_simple[n.fqn.rsplit(".", 1)[-1]].append(n.fqn)
+                attrs = n.attrs or {}
+                if attrs.get("entity"):
+                    e = attrs["entity"]
+                    for key in {e["name"].upper(), n.fqn.rsplit(".", 1)[-1].upper()}:
+                        self.entities[key] = (e["table"], e.get("tables") or [])
+                if attrs.get("repository_entity"):
+                    self.repositories[n.fqn] = attrs["repository_entity"]
             elif n.kind == "method":
                 self.methods[n.attrs["class"]][n.attrs["method"]].append((n.attrs["arity"], nid))
                 self.methods_by_name[n.attrs["method"]].append(nid)
@@ -238,6 +250,8 @@ class _Snapshot:
                         self.edge(ref.src_node, nid, "calls", ref.line, sure)
                     return
             found = self.method(target, name, arity, attrs.get("args"))
+            if not found and self._inherited_crud(ref, target, name, sure):
+                return
             if not found and name == "<init>":  # no constructor written: it creates an instance of the class
                 self.edge(ref.src_node, self.classes[target], "instantiates", ref.line, sure)
                 return
@@ -345,11 +359,38 @@ class _Snapshot:
             if path.endswith(page):
                 self.edge(ref.src_node, nid, "includes", ref.line)
 
+    def _inherited_crud(self, ref: Ref, target: str, name: str, sure: str) -> bool:
+        """A call of a method a Spring Data repository inherits (save, findById, deleteAll): the statement its
+        reads or its writes run. Whether it was one."""
+        repository = next((c for c in self.lineage(target) if c in self.repositories), None)
+        if repository is None:
+            return False
+        from codebrain.parse_java import CRUD_READ, CRUD_WRITE
+        kind = "write" if CRUD_WRITE.fullmatch(name) else "read" if CRUD_READ.fullmatch(name) else None
+        sql = self.sql.get(f"{repository}#crud-{kind}") if kind else None
+        if sql is None:
+            return False
+        self.edge(ref.src_node, sql, "executes", ref.line, sure)
+        return True
+
+    def _tables(self, ref: Ref, written: bool) -> list[str]:
+        """The tables a read or write names: for a JPA statement, an entity's name stands for its table (and a write
+        stores the entity's secondary, join and collection tables too); other names are tables."""
+        if not (self.nodes[ref.src_node].attrs or {}).get("jpa"):
+            return [ref.target]
+        found = self.entities.get(ref.target.upper())
+        if found is None:
+            return [ref.target]
+        table, others = found
+        return [table, *others] if written else [table]
+
     def _reads(self, ref: Ref) -> None:
-        self.edge(ref.src_node, self.global_node("table", ref.target), "reads", ref.line)
+        for table in self._tables(ref, False):
+            self.edge(ref.src_node, self.global_node("table", table), "reads", ref.line)
 
     def _writes(self, ref: Ref) -> None:
-        self.edge(ref.src_node, self.global_node("table", ref.target), "writes", ref.line)
+        for table in self._tables(ref, True):
+            self.edge(ref.src_node, self.global_node("table", table), "writes", ref.line)
 
     def _injects(self, ref: Ref) -> None:
         target, sure = self.type(ref.target, self.owner(ref.src_node))

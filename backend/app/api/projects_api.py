@@ -180,6 +180,8 @@ def update_settings(key: str, values: dict[str, Any], user: CurrentUser = Depend
         repos.fetch_in_background(key, user.id)
     if any(saved.get(k) != earlier.get(k) for k in code_graph.ANCHOR_SETTINGS):
         code_graph.schedule(key)  # the domains' anchors (their modules' folders and packages) follow these settings
+    if (saved.get("monolith_branch") or "") != (earlier.get("monolith_branch") or "") and code_graph.enabled(key):
+        code_graph.sync_now(key, None, user.id)  # the graph follows the branch the project works on now
     return saved
 
 

@@ -5,7 +5,7 @@ the workflow (contracts/codebrain/v1/openapi.yaml is the same contract over HTTP
 
 from typing import Protocol, runtime_checkable
 
-from app.codebrain.models import (AnchorReport, BrainStatus, ClusterMembers, CodeMap, CodeOwners, CoverageResult, DriftResult, EntryPoints, DomainAnchor, DomainMapResult, GraphDiff, GraphView,
+from app.codebrain.models import (AnchorReport, ContractAnchor, BrainStatus, ClusterMembers, CodeMap, CodeOwners, CoverageResult, DriftResult, EntryPoints, DomainAnchor, DomainMapResult, GraphDiff, GraphView,
                                   RepoRegistration, RepoReport, ResolveResult, SourceResult, FeatureAnchor, FeaturePack, FeatureRef,
                                   FileRef, ImpactResult, ModuleState, ModuleStateResult, ParityResult, ReuseResult,
                                   SyncTicket, TaskPack)
@@ -34,8 +34,10 @@ class CodeBrain(Protocol):
         """APIs that already exist in the migrated code for a capability (a design reuses them)."""
         ...
 
-    def sync(self, project: str, repo_id: str, sha: str) -> SyncTicket:
-        """Bring the graph of a repository up to a commit (CI calls this after a merge; also a manual re-sync)."""
+    def sync(self, project: str, repo_id: str, sha: str, current: bool = False) -> SyncTicket:
+        """Bring the graph of a repository up to a commit (CI calls this after a merge; also a manual re-sync).
+        `current`: the commit becomes the graph's synced one even when it doesn't follow it (the project's branch,
+        after another branch was synced; contract 1.8)."""
         ...
 
     def status(self, project: str) -> BrainStatus:
@@ -43,7 +45,7 @@ class CodeBrain(Protocol):
         ...
 
     def register_anchors(self, project: str, domains: list[DomainAnchor],
-                         features: list[FeatureAnchor]) -> AnchorReport:
+                         features: list[FeatureAnchor], contracts: list[ContractAnchor] | None = None) -> AnchorReport:
         """Tell the graph the project's domains and features (after discovery, a feature move, or when connecting
         a project discovered before). Replaces the earlier registration; idempotent."""
         ...

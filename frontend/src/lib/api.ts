@@ -847,6 +847,10 @@ export type CodeDrift = {
   broken_entry_points: (DriftItem & { domain: string; feature: string; value: string })[];
   uncovered_entry_points: (DriftItem & { domain: string; name: string; handler: string; handler_class: string; citations: { path: string }[] })[];
   foreign_writes: (DriftItem & { table: string; owner: string; written_by: string })[];
+  /** A contract its provider is said to provide whose operation nothing answers there (code graph 1.9). */
+  unserved_operations?: (DriftItem & { contract: string; provider: string; operation: string; expected_in: "service" | "monolith" })[];
+  /** A call between domains no contract covers, or an internal API call nothing answers (endpoint null). */
+  undeclared_calls?: (DriftItem & { caller: string; from_domain: string | null; to_domain: string | null; call: string; endpoint: string | null; citations: { path: string }[] })[];
 };
 /** The code map clusters a domain was found from (at the commit of that code map). */
 export type DomainClusters = {
@@ -896,8 +900,9 @@ export interface GraphNode extends GraphFact {
 export interface GraphEdge {
   src: string;
   dst: string;
-  kind: string;
+  kind: string; // calls_http: a call to another repository's endpoint
   confidence: "high" | "low";
+  contract?: string | null; // the contract a calls_http edge is under
 }
 
 export interface GraphView {
@@ -930,7 +935,7 @@ export interface DomainMap {
   message: string;
   graph_sha: string | null;
   domains: { key: string; classes: Partial<Record<"legacy" | "module" | "deprecated" | "service", number>> }[];
-  links: { from: string; to: string; calls: number }[];
+  links: { from: string; to: string; calls: number; http_calls?: number }[];
   tables: { table: string; domains: string[] }[];
 }
 

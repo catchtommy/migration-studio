@@ -74,3 +74,17 @@ def test_two_merges_synced_at_once_are_indexed_one_after_the_other(tmp_path):
     for t in threads:
         t.join(60)
     assert errors == [] and _repo().synced_sha == b and _repo().sync_status == "synced"
+
+
+def test_the_projects_branch_becomes_the_current_commit_when_asked(tmp_path):
+    upstream, clone, first = _copy(tmp_path)
+    default = commit(upstream, {"README.md": "on the default branch\n"}, "default branch moves on")
+    git(upstream, "checkout", "-q", "-b", "release/2.4", first)
+    branch = commit(upstream, {"NOTES.md": "on the project's branch\n"}, "the project's branch")
+    indexer.index("p", "monolith", default)
+    indexer.index("p", "monolith", branch)  # not after `default`: indexed, but not the default answers
+    assert _repo().synced_sha == default
+    query.sync("p", "monolith", branch, wait=True, current=True)  # the project works on release/2.4
+    assert _repo().synced_sha == branch and _repo().sync_status == "synced"
+    query.sync("p", "monolith", "origin/release/2.4", wait=True, current=True)  # by name: the same commit
+    assert _repo().synced_sha == branch

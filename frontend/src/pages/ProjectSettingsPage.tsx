@@ -269,7 +269,7 @@ function General({ project }: { project: string }) {
             <Field label="Monolith repository" hint="Git URL or local path, kept once on the server for all runs. Empty: a blank workspace.">
               <input className={input} value={form.monolith_repo as string} onChange={(e) => set("monolith_repo", e.target.value)} />
             </Field>
-            <Field label="Base branch" hint="Runs start from this branch or tag. Empty: the repository's default branch.">
+            <Field label="Base branch" hint="Runs start from this branch or tag, and the code graph indexes it. Empty: the repository's default branch.">
               <input
                 className={input}
                 placeholder="e.g. main or release/2.4"

@@ -100,7 +100,8 @@ export function Explorer() {
   const nodes = (view?.nodes ?? []).map((n) => ({ id: n.ref, label: n.name, kind: n.kind, lifecycle: n.lifecycle, highlight: highlight.has(n.ref) }));
   const edges = (view?.edges ?? []).map((e) => {
     const id = `${e.src}>${e.kind}>${e.dst}`;
-    return { id, source: e.src, target: e.dst, label: e.kind.replace("_", " "), dashed: e.confidence === "low", highlight: highlight.has(id) };
+    const label = e.kind === "calls_http" ? `calls over HTTP${e.contract ? ` (${e.contract})` : ""}` : e.kind.replace("_", " ");
+    return { id, source: e.src, target: e.dst, label, dashed: e.confidence === "low", highlight: highlight.has(id) };
   });
 
   return (

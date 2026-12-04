@@ -55,3 +55,29 @@ test("says when everything fits, and when it can't measure", () => {
   );
   expect(screen.getByText("The code fits the approved domains and features.")).toBeInTheDocument();
 });
+
+test("lists the contracts' gaps: operations nothing answers, calls no contract covers", () => {
+  render(
+    <MemoryRouter>
+      <DriftBody
+        drift={{
+          ...drift,
+          unserved_operations: [{ key: "unserved:customer.kyc:GET /x", contract: "customer.kyc", provider: "customer", operation: "GET /internal/api/v1/customer/x", expected_in: "service" }],
+          undeclared_calls: [
+            { key: "undeclared:a", caller: "CustomerRestClient.record", from_domain: "loan", to_domain: "customer", call: "POST {*}/internal/api/v1/customer/loans", endpoint: "POST /internal/api/v1/customer/loans", citations: [] },
+            { key: "undeclared:b", caller: "CustomerRestClient.gone", from_domain: "loan", to_domain: null, call: "DELETE /internal/api/v1/customer/nowhere/{*}", endpoint: null, citations: [] },
+          ],
+        }}
+        canManage
+        busy={false}
+        onKnown={() => {}}
+        onReset={() => {}}
+      />
+    </MemoryRouter>,
+  );
+  expect(screen.getByText("GET /internal/api/v1/customer/x")).toBeInTheDocument();
+  expect(screen.getByText(/expected in the customer service/)).toBeInTheDocument();
+  expect(screen.getByText(/→ nothing answers it/)).toBeInTheDocument();
+  expect(screen.getByText(/→ POST \/internal\/api\/v1\/customer\/loans \(customer\)/)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Mark undeclared:a as known" })).toBeInTheDocument();
+});

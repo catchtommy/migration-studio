@@ -95,3 +95,23 @@ def test_a_repository_that_cant_be_cloned_says_why(tmp_path):
     assert TestClient(app).put("/v1/repos", json={"project": "p", "repos": [
         {"repo_id": "x", "role": "library", "url": "u"}]}).status_code == 422
     assert query.register_repos("p", [{"repo_id": "y"}])["repos"][0]["status"] == "failed"
+
+
+def test_a_new_repository_is_indexed_at_the_projects_branch(tmp_path):
+    studio_mirror, main = _service(tmp_path)
+    git(studio_mirror, "checkout", "-q", "-b", "develop")
+    develop = commit(studio_mirror, {"NOTES.md": "develop\n"}, "on develop")
+    git(studio_mirror, "checkout", "-q", "main")
+    query.register_repos("p", [{"repo_id": "loan-service", "role": "service", "domain": "loan", "url": "",
+                                "path": str(studio_mirror), "branch": "develop"}])
+    assert _settled("loan-service").synced_sha == develop != main
+
+
+def test_the_sync_api_takes_current(tmp_path, monkeypatch):
+    asked = []
+    monkeypatch.setattr(query, "sync", lambda project, repo_id, sha, wait=False, current=False:
+                        asked.append(current) or {"accepted": True})
+    client = TestClient(app)
+    client.post("/v1/sync", json={"project": "p", "repo_id": "r", "sha": "abc"})
+    client.post("/v1/sync", json={"project": "p", "repo_id": "r", "sha": "abc", "current": True})
+    assert asked == [False, True]

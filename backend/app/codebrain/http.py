@@ -11,7 +11,7 @@ import urllib.request
 
 from pydantic import BaseModel, ValidationError
 
-from app.codebrain.models import (AnchorReport, BrainResult, BrainStatus, ClusterMembers, CodeMap, CodeOwners, CoverageResult, DriftResult, EntryPoints, DomainAnchor, DomainMapResult, GraphDiff,
+from app.codebrain.models import (AnchorReport, ContractAnchor, BrainResult, BrainStatus, ClusterMembers, CodeMap, CodeOwners, CoverageResult, DriftResult, EntryPoints, DomainAnchor, DomainMapResult, GraphDiff,
                                   GraphView, RepoReport, ResolveResult, SourceResult, FeatureAnchor, FeaturePack,
                                   FeatureRef, FileRef, ImpactResult, ModuleStateResult, ParityResult, ReuseResult,
                                   SyncTicket, TaskPack)
@@ -96,17 +96,18 @@ class HttpCodeBrain:
         return self._call(ReuseResult, "GET", "/v1/reuse",
                           {"project": project, "capability": capability, "domain": domain})
 
-    def sync(self, project: str, repo_id: str, sha: str) -> SyncTicket:
-        return self._call(SyncTicket, "POST", "/v1/sync", body={"project": project, "repo_id": repo_id, "sha": sha},
-                          fallback={"repo_id": repo_id, "sha": sha})
+    def sync(self, project: str, repo_id: str, sha: str, current: bool = False) -> SyncTicket:
+        body = {"project": project, "repo_id": repo_id, "sha": sha, **({"current": True} if current else {})}
+        return self._call(SyncTicket, "POST", "/v1/sync", body=body, fallback={"repo_id": repo_id, "sha": sha})
 
     def status(self, project: str) -> BrainStatus:
         return self._call(BrainStatus, "GET", "/v1/status", {"project": project})
 
     def register_anchors(self, project: str, domains: list[DomainAnchor],
-                         features: list[FeatureAnchor]) -> AnchorReport:
+                         features: list[FeatureAnchor], contracts: list[ContractAnchor] | None = None) -> AnchorReport:
         body = {"project": project, "domains": [d.model_dump() for d in domains],
-                "features": [f.model_dump() for f in features]}
+                "features": [f.model_dump() for f in features],
+                **({"contracts": [c.model_dump() for c in contracts]} if contracts else {})}
         return self._call(AnchorReport, "PUT", "/v1/anchors", body=body, timeout=COVERAGE_TIMEOUT_SECONDS)
 
     def register_repos(self, project, repos) -> RepoReport:

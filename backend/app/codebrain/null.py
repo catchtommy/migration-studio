@@ -2,7 +2,7 @@
 agents searching the code with their own tools. Also what the Studio falls back to when a connected Code Brain
 can't answer."""
 
-from app.codebrain.models import (AnchorReport, BrainStatus, ClusterMembers, CodeMap, CodeOwners, CoverageResult, DriftResult, EntryPoints, DomainAnchor, DomainMapResult, GraphDiff, GraphView,
+from app.codebrain.models import (AnchorReport, ContractAnchor, BrainStatus, ClusterMembers, CodeMap, CodeOwners, CoverageResult, DriftResult, EntryPoints, DomainAnchor, DomainMapResult, GraphDiff, GraphView,
                                   RepoReport, ResolveResult, SourceResult, FeatureAnchor, FeaturePack, FeatureRef,
                                   FileRef, ImpactResult, ModuleStateResult, ParityResult, ReuseResult, SyncTicket,
                                   TaskPack)
@@ -35,14 +35,14 @@ class NullCodeBrain:
     def reuse_check(self, project: str, capability: str, domain: str | None = None) -> ReuseResult:
         return ReuseResult(**self._base())
 
-    def sync(self, project: str, repo_id: str, sha: str) -> SyncTicket:
+    def sync(self, project: str, repo_id: str, sha: str, current: bool = False) -> SyncTicket:
         return SyncTicket(**self._base(), accepted=False, repo_id=repo_id, sha=sha)
 
     def status(self, project: str) -> BrainStatus:
         return BrainStatus(**self._base())
 
     def register_anchors(self, project: str, domains: list[DomainAnchor],
-                         features: list[FeatureAnchor]) -> AnchorReport:
+                         features: list[FeatureAnchor], contracts: list[ContractAnchor] | None = None) -> AnchorReport:
         return AnchorReport(**self._base(), registered=0)
 
     def register_repos(self, project, repos) -> RepoReport:

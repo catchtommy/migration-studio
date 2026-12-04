@@ -14,7 +14,8 @@ from sqlalchemy import select
 
 from app import projects, settings_store
 from app.codebrain import get_codebrain
-from app.codebrain.models import (AnchorReport, BrainStatus, DomainAnchor, FeatureAnchor, FeatureRef,
+from app.codebrain.models import (AnchorReport, BrainStatus, ContractAnchor, ContractOperation, DomainAnchor,
+                                  FeatureAnchor, FeatureRef,
                                   RepoRegistration)
 from app.db.models import CodeGraphState, Domain, Feature
 from app.db.session import session_scope
@@ -52,6 +53,36 @@ def anchors(project: str) -> tuple[list[DomainAnchor], list[FeatureAnchor]]:
                                   tables=[str(t) for t in f.tables or []])
                     for f in s.scalars(select(Feature).where(Feature.project == project)) if f.domain in keys]
     return domains, features
+
+
+HTTP_VERBS = ("get", "put", "post", "delete", "patch", "head", "options")
+
+
+def contract_anchors(project: str) -> list[ContractAnchor]:
+    """The catalogue's API contracts as the graph is told them (contract 1.9): each operation's verb and path from
+    its OpenAPI spec, the provider, the consumers and the status. They name the calls between repositories the graph
+    finds; what doesn't fit them is drift to review (never a reason to stop a run). Deprecated ones aren't sent."""
+    import yaml
+
+    from app.db.models import Contract
+
+    out = []
+    with session_scope() as s:
+        rows = list(s.scalars(select(Contract).where(Contract.project == project, Contract.kind == "api",
+                                                     Contract.status != "deprecated")))
+        for c in rows:
+            try:
+                spec = yaml.safe_load(c.spec or "") or {}
+            except yaml.YAMLError:
+                spec = {}
+            paths = spec.get("paths") if isinstance(spec, dict) else None
+            operations = [ContractOperation(verb=verb.upper(), path=str(path),
+                                            operation_id=(op or {}).get("operationId") if isinstance(op, dict) else None)
+                          for path, item in (paths or {}).items() if isinstance(item, dict)
+                          for verb, op in item.items() if verb.lower() in HTTP_VERBS]
+            out.append(ContractAnchor(key=c.key, provider=c.provider, kind=c.kind, status=c.status or "approved",
+                                      consumers=[str(x) for x in c.consumers or []], operations=operations))
+    return out
 
 
 def _module_packages(project: str, domain: str) -> list[str]:
@@ -114,7 +145,8 @@ def monolith_repo(project: str, status: BrainStatus | None = None) -> RepoRegist
         # graph clone from the URL, which needs git access of its own. The clone, once done, registers it.
         return None
     return RepoRegistration(repo_id=known or MONOLITH_ID, role="monolith", url=url,
-                            path=str(mirror) if ready else None)
+                            path=str(mirror) if ready else None,
+                            branch=settings_store.get_project(project).get("monolith_branch") or None)
 
 
 def service_repos(project: str) -> list[RepoRegistration]:
@@ -135,7 +167,7 @@ def service_repos(project: str) -> list[RepoRegistration]:
     for domain in domains:
         inputs = delivery.domain_inputs(project, domain)
         for agent in agents:
-            url, _base, _from = delivery.agent_repository(inputs, agent)
+            url, base, _from = delivery.agent_repository(inputs, agent)
             if not url or delivery._same(url, monolith):
                 continue
             key = url.strip().rstrip("/").removesuffix(".git").lower()
@@ -146,7 +178,7 @@ def service_repos(project: str) -> list[RepoRegistration]:
             taken.add(repo_id)
             mirror = repos.mirror_dir(project, url)
             found[key] = RepoRegistration(repo_id=repo_id, role="service", domain=domain, url=url,
-                                          path=str(mirror) if mirror.exists() else None)
+                                          path=str(mirror) if mirror.exists() else None, branch=base or None)
     return list(found.values())
 
 
@@ -212,9 +244,14 @@ def register(project: str) -> AnchorReport | None:
         log.exception("Finding project %s's domains' code from the code map failed", project)
         derived_problem = f"The domains' code couldn't be found from the code map's clusters: {e}"
     domains, features = anchors(project)
+    try:
+        contracts = contract_anchors(project)
+    except Exception:  # noqa: BLE001 - registered without them: no calls between repositories named, no gaps
+        log.exception("Reading project %s's contracts for its code graph failed", project)
+        contracts = []
     error = None
     try:
-        report = brain.register_anchors(project, domains, features)
+        report = brain.register_anchors(project, domains, features, contracts)
     except Exception as e:  # noqa: BLE001 - a provider must not fail the change that triggered this
         log.exception("Registering project %s's domains and features with its code graph failed", project)
         report, error = None, str(e)
@@ -246,34 +283,57 @@ def register(project: str) -> AnchorReport | None:
     return report
 
 
-def sync_now(project: str, repo_id: str, user_id: int | None = None) -> None:
-    """Bring a repository's graph up to its default branch now, in the background: the Studio's own mirror of it is
-    fetched first (with the user's git access), so the graph finds the latest merges in the copy it reads."""
-    from app import repos
+def sync_now(project: str, repo_id: str | None = None, user_id: int | None = None) -> None:
+    """Bring a repository's graph (None: the monolith's) up to the branch the project works on now, in the background:
+    the monolith's `monolith_branch` (project settings), a service's base branch (its Agent inputs), the default
+    branch without one. The Studio's own mirror is fetched first (with the user's git access) and the branch resolved
+    in it, so the graph indexes the very commit the Project page shows, and makes it its current one even when
+    another branch was synced before."""
 
     def run():
         try:
             with projects.use(project):
-                status = get_codebrain(project).status(project)
-                known = {r.repo_id: r for r in [*filter(None, [monolith_repo(project, status)]),
-                                                *service_repos(project)]}
-                wanted = known.get(repo_id)
-                if wanted is not None and wanted.url and repos.mirror_dir(
-                        project, None if wanted.role == "monolith" else wanted.url).exists():
-                    try:
-                        repos.fetch(project, None if wanted.role == "monolith" else wanted.url, user_id)
-                    except Exception:  # noqa: BLE001 - the graph still fetches what it can itself
-                        log.exception("Fetching %s before syncing the code graph failed", repo_id)
-                get_codebrain(project).sync(project, repo_id, "HEAD")
+                brain = get_codebrain(project)
+                status = brain.status(project)
+                monolith = monolith_repo(project, status)
+                known = {r.repo_id: r for r in [*filter(None, [monolith]), *service_repos(project)]}
+                wanted = known.get(repo_id) if repo_id else monolith
+                if wanted is None:  # registered by hand: the graph's own default branch, as before
+                    if repo_id:
+                        brain.sync(project, repo_id, "HEAD")
+                    return
+                brain.sync(project, wanted.repo_id, sync_ref(project, wanted, user_id), current=True)
         except Exception:  # noqa: BLE001 - the repository's status in the graph says how it went
-            log.exception("Syncing %s in project %s's code graph failed", repo_id, project)
+            log.exception("Syncing %s in project %s's code graph failed", repo_id or "the monolith", project)
 
-    threading.Thread(target=run, name=f"sync-{repo_id}", daemon=True).start()
+    threading.Thread(target=run, name=f"sync-{repo_id or 'monolith'}", daemon=True).start()
+
+
+def sync_ref(project: str, repo: RepoRegistration, user_id: int | None = None) -> str:
+    """What to sync a repository the Studio knows to: the latest commit of the project's branch for it, as the
+    Studio's freshly fetched mirror has it (the commit the Project page shows); without a mirror, the branch's name
+    (the graph resolves it in its own copy), or HEAD (its default branch) without a branch."""
+    from app import repos
+    from app.tools import git_ops
+
+    url = None if repo.role == "monolith" else repo.url
+    mirror = repos.mirror_dir(project, url)
+    if repo.url and mirror.exists():
+        try:
+            repos.fetch(project, url, user_id)
+        except Exception:  # noqa: BLE001 - the graph still fetches what it can itself
+            log.exception("Fetching %s before syncing the code graph failed", repo.repo_id)
+        found = git_ops.commit_info(mirror, repo.branch or "HEAD")
+        if found:
+            return found["sha"]
+        log.warning("%s has no branch %s in the Studio's copy: the code graph resolves it itself", repo.repo_id,
+                    repo.branch)
+    return repo.branch or "HEAD"
 
 
 KNOWN_SETTING = "code_graph_known"  # the drift items people reviewed (shared code, out of scope, accepted)
 DRIFT_GROUPS = ("unowned_packages", "unowned_tables", "broken_entry_points", "uncovered_entry_points",
-                "foreign_writes")
+                "foreign_writes", "unserved_operations", "undeclared_calls")  # the last two: contract gaps (1.9)
 
 
 def known(project: str) -> dict[str, dict]:
